@@ -1,5 +1,7 @@
 # lerobot-robot-ros2-zenoh
 
+⚠️ **Alpha Software**: This is alpha software and has not been thoroughly tested. Use at your own risk.
+
 LeRobot integration for ROS 2 robots via Zenoh. This package provides a LeRobot-compatible robot interface that communicates with ROS 2 topics using the Zenoh middleware.
 
 ## Features

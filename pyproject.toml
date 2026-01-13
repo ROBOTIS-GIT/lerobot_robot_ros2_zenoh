@@ -42,5 +42,5 @@ dev = [
 exclude = ["tests*", "examples*"]
 
 [project.urls]
-Homepage = "https://github.com/huggingface/lerobot"
-Repository = "https://github.com/huggingface/lerobot"
+Homepage = "https://github.com/ROBOTIS-GIT/lerobot_robot_ros2_zenoh"
+Repository = "https://github.com/ROBOTIS-GIT/lerobot_robot_ros2_zenoh"

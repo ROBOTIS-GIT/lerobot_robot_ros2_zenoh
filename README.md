@@ -118,19 +118,6 @@ lerobot-teleoperate \
 
 **Note:** The `joint_names` in the teleop config must match the `joint_names` in the robot config.
 
-**With a Leader Arm** (if you have a compatible leader arm):
-
-```bash
-lerobot-teleoperate \
-    --robot.type=ros2_zenoh \
-    --robot.id=my_ros2_robot \
-    --robot.joint_names="['joint1','joint2','joint3','joint4','joint5']" \
-    --teleop.type=so101_leader \
-    --teleop.port=/dev/tty.usbmodemXXXXX \
-    --teleop.id=my_leader_arm \
-    --display_data=false
-```
-
 ### Recording Data
 
 Record demonstrations while teleoperating:

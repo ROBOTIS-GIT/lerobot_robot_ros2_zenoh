@@ -7,11 +7,12 @@ and publishing joint trajectory commands.
 import logging
 import threading
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Union
 import numpy as np
 
 from zenoh_ros2_sdk import ROS2Publisher, ROS2Subscriber, load_message_type, get_message_class
 
+from lerobot.cameras import make_cameras_from_configs
 from lerobot.robots import Robot
 
 from .config_ros2_zenoh import ROS2ZenohConfig
@@ -45,10 +46,42 @@ class ROS2Zenoh(Robot):
 
         # ROS2 publishers and subscribers (initialized in connect)
         self._joint_state_subscriber: Optional[ROS2Subscriber] = None
-        self._joint_trajectory_publisher: Optional[ROS2Publisher] = None
+        # Support multiple publishers for different joint groups
+        self._joint_trajectory_publishers: Dict[str, ROS2Publisher] = {}
+        # Mapping of joint names to their topic
+        self._joint_to_topic: Dict[str, str] = {}
+        self._build_joint_topic_mapping()
+
+        # Initialize cameras from config
+        self.cameras = make_cameras_from_configs(config.cameras)
 
         # Load message types
         self._load_message_types()
+
+    def _build_joint_topic_mapping(self):
+        """Build mapping from joint names to trajectory topics."""
+        if isinstance(self.config.joint_trajectory_topic, str):
+            # Single topic for all joints
+            topic = self.config.joint_trajectory_topic
+            self._joint_to_topic = {joint: topic for joint in self.config.joint_names}
+        elif isinstance(self.config.joint_trajectory_topic, dict):
+            # Dict mapping joint names to topics
+            self._joint_to_topic = self.config.joint_trajectory_topic.copy()
+            # Fill in any missing joints with the first topic found (or raise error)
+            if not self._joint_to_topic:
+                raise ValueError("joint_trajectory_topic dict cannot be empty")
+            default_topic = next(iter(self._joint_to_topic.values()))
+            for joint in self.config.joint_names:
+                if joint not in self._joint_to_topic:
+                    logger.warning(
+                        f"Joint '{joint}' not in joint_trajectory_topic mapping, "
+                        f"using default topic '{default_topic}'"
+                    )
+                    self._joint_to_topic[joint] = default_topic
+        else:
+            raise ValueError(
+                f"joint_trajectory_topic must be str or dict, got {type(self.config.joint_trajectory_topic)}"
+            )
 
     def _load_message_types(self):
         """Load required ROS2 message types."""
@@ -84,14 +117,27 @@ class ROS2Zenoh(Robot):
             logger.error(f"Error processing joint state message: {e}", exc_info=True)
 
     @property
-    def observation_features(self) -> Dict[str, type]:
+    def _motors_ft(self) -> Dict[str, type]:
+        """Motor/joint features."""
+        return {f"{joint_name}.pos": float for joint_name in self.config.joint_names}
+
+    @property
+    def _cameras_ft(self) -> Dict[str, tuple]:
+        """Camera features."""
+        return {
+            cam_key: (self.config.cameras[cam_key].height, self.config.cameras[cam_key].width, 3)
+            for cam_key in self.cameras
+        }
+
+    @property
+    def observation_features(self) -> Dict[str, type | tuple]:
         """
         Define the observation features structure.
 
-        Returns a dictionary with joint position features in the format:
-        {joint_name.pos: float for each joint in joint_names}
+        Returns a dictionary with joint position features and camera features:
+        {joint_name.pos: float for each joint in joint_names, camera_name: (height, width, 3) for each camera}
         """
-        return {f"{joint_name}.pos": float for joint_name in self.config.joint_names}
+        return {**self._motors_ft, **self._cameras_ft}
 
     @property
     def action_features(self) -> Dict[str, type]:
@@ -106,7 +152,8 @@ class ROS2Zenoh(Robot):
     @property
     def is_connected(self) -> bool:
         """Check if the robot is connected."""
-        return self._connected
+        cameras_connected = all(cam.is_connected for cam in self.cameras.values()) if self.cameras else True
+        return self._connected and cameras_connected
 
     @property
     def is_calibrated(self) -> bool:
@@ -138,14 +185,27 @@ class ROS2Zenoh(Robot):
                 router_port=self.config.router_port,
             )
 
-            # Create publisher for joint trajectory
-            self._joint_trajectory_publisher = ROS2Publisher(
-                topic=self.config.joint_trajectory_topic,
-                msg_type="trajectory_msgs/msg/JointTrajectory",
-                domain_id=self.config.domain_id,
-                router_ip=self.config.router_ip,
-                router_port=self.config.router_port,
-            )
+            # Create publishers for joint trajectory (one per unique topic)
+            unique_topics = set(self._joint_to_topic.values())
+            for topic in unique_topics:
+                if topic not in self._joint_trajectory_publishers:
+                    self._joint_trajectory_publishers[topic] = ROS2Publisher(
+                        topic=topic,
+                        msg_type="trajectory_msgs/msg/JointTrajectory",
+                        domain_id=self.config.domain_id,
+                        router_ip=self.config.router_ip,
+                        router_port=self.config.router_port,
+                    )
+                    logger.info(f"Created publisher for trajectory topic: {topic}")
+
+            # Connect cameras
+            for cam_key, cam in self.cameras.items():
+                try:
+                    cam.connect(warmup=True)
+                    logger.info(f"Connected camera '{cam_key}' to topic {cam.config.topic}")
+                except Exception as e:
+                    logger.error(f"Failed to connect camera '{cam_key}': {e}", exc_info=True)
+                    raise
 
             self._connected = True
             logger.info(f"Connected to ROS2 robot via Zenoh (domain_id={self.config.domain_id})")
@@ -164,13 +224,26 @@ class ROS2Zenoh(Robot):
             return
 
         try:
+            # Disconnect cameras
+            for cam_key, cam in self.cameras.items():
+                try:
+                    cam.disconnect()
+                    logger.info(f"Disconnected camera '{cam_key}'")
+                except Exception as e:
+                    logger.warning(f"Error disconnecting camera '{cam_key}': {e}")
+
             if self._joint_state_subscriber is not None:
                 self._joint_state_subscriber.close()
                 self._joint_state_subscriber = None
 
-            if self._joint_trajectory_publisher is not None:
-                self._joint_trajectory_publisher.close()
-                self._joint_trajectory_publisher = None
+            # Close all trajectory publishers
+            for topic, publisher in self._joint_trajectory_publishers.items():
+                try:
+                    publisher.close()
+                    logger.info(f"Closed publisher for trajectory topic: {topic}")
+                except Exception as e:
+                    logger.warning(f"Error closing publisher for {topic}: {e}")
+            self._joint_trajectory_publishers.clear()
 
             self._connected = False
             logger.info("Disconnected from ROS2 robot")
@@ -242,6 +315,18 @@ class ROS2Zenoh(Robot):
                     # Use 0.0 as default if joint not found
                     observation[f"{joint_name}.pos"] = 0.0
 
+            # Capture images from cameras
+            for cam_key, cam in self.cameras.items():
+                try:
+                    observation[cam_key] = cam.async_read()
+                except Exception as e:
+                    logger.warning(f"Failed to read from camera '{cam_key}': {e}")
+                    # Use zero array as fallback
+                    if cam_key in self.config.cameras:
+                        cfg = self.config.cameras[cam_key]
+                        if cfg.height and cfg.width:
+                            observation[cam_key] = np.zeros((cfg.height, cfg.width, 3), dtype=np.uint8)
+
         return observation
 
     def send_action(self, action: Dict[str, Any]) -> Dict[str, Any]:
@@ -262,16 +347,6 @@ class ROS2Zenoh(Robot):
             raise ConnectionError(f"{self} is not connected.")
 
         try:
-            # Extract joint positions from action dictionary
-            joint_positions = []
-            for joint_name in self.config.joint_names:
-                key = f"{joint_name}.pos"
-                if key in action:
-                    joint_positions.append(float(action[key]))
-                else:
-                    # logger.warning(f"Action missing key '{key}', using 0.0, available keys: {action.keys()}")
-                    joint_positions.append(0.0)
-
             # Get message classes for JointTrajectoryPoint, Duration, Header, and Time
             JointTrajectoryPoint = get_message_class("trajectory_msgs/msg/JointTrajectoryPoint")
             Duration = get_message_class("builtin_interfaces/msg/Duration")
@@ -296,25 +371,49 @@ class ROS2Zenoh(Robot):
             # Create time_from_start (0 seconds, 0 nanoseconds)
             time_from_start = Duration(sec=0, nanosec=0)
 
-            # Create trajectory point with all required fields
-            # For position control, we only set positions, others are empty arrays
-            # Use numpy arrays for consistency with message serialization
-            trajectory_point = JointTrajectoryPoint(
-                positions=np.array(joint_positions, dtype=np.float64),
-                velocities=np.array([], dtype=np.float64),  # Empty for position control
-                accelerations=np.array([], dtype=np.float64),  # Empty for position control
-                effort=np.array([], dtype=np.float64),  # Empty for position control
-                time_from_start=time_from_start
-            )
+            # Group joints by their trajectory topic
+            joints_by_topic: Dict[str, list[tuple[str, float]]] = {}
+            for joint_name in self.config.joint_names:
+                key = f"{joint_name}.pos"
+                if key in action:
+                    position = float(action[key])
+                else:
+                    position = 0.0
+                
+                topic = self._joint_to_topic.get(joint_name)
+                if topic is None:
+                    logger.warning(f"Joint '{joint_name}' not in topic mapping, skipping")
+                    continue
+                
+                if topic not in joints_by_topic:
+                    joints_by_topic[topic] = []
+                joints_by_topic[topic].append((joint_name, position))
 
-            # Publish the trajectory
-            # The ROS2Publisher.publish() method accepts kwargs matching the message fields
-            # For JointTrajectory, we pass header, joint_names, and points
-            self._joint_trajectory_publisher.publish(
-                header=header,
-                joint_names=self.config.joint_names,
-                points=[trajectory_point]
-            )
+            # Publish trajectory for each topic
+            for topic, joint_data in joints_by_topic.items():
+                if topic not in self._joint_trajectory_publishers:
+                    logger.error(f"No publisher for topic '{topic}', skipping")
+                    continue
+                
+                # Extract joint names and positions for this topic
+                joint_names_for_topic = [name for name, _ in joint_data]
+                joint_positions_for_topic = [pos for _, pos in joint_data]
+
+                # Create trajectory point
+                trajectory_point = JointTrajectoryPoint(
+                    positions=np.array(joint_positions_for_topic, dtype=np.float64),
+                    velocities=np.array([], dtype=np.float64),  # Empty for position control
+                    accelerations=np.array([], dtype=np.float64),  # Empty for position control
+                    effort=np.array([], dtype=np.float64),  # Empty for position control
+                    time_from_start=time_from_start
+                )
+
+                # Publish the trajectory
+                self._joint_trajectory_publishers[topic].publish(
+                    header=header,
+                    joint_names=joint_names_for_topic,
+                    points=[trajectory_point]
+                )
 
             return action
 

@@ -6,10 +6,10 @@ LeRobot integration for ROS 2 robots via Zenoh. This package provides a LeRobot-
 
 ## Features
 
-- Subscribe to `/joint_states` topic for robot state observations
-- Publish to `/arm_controller/joint_trajectory` topic for robot control
-- Full LeRobot compatibility for data collection, training, and inference
-- No ROS2 installation required (uses Zenoh)
+- **Robot Control**: Subscribe to `/joint_states` topic for robot state observations and publish joint trajectory commands to one or multiple topics (supports split controllers for dual-arm robots)
+- **Camera Support**: ROS2 topic-based camera support - subscribe to compressed or raw image topics
+- **LeRobot Integration**: Full LeRobot compatibility for data collection, training, and inference
+- **No ROS2 Required**: Uses Zenoh middleware - no ROS2 installation needed
 
 ## Installation
 
@@ -46,11 +46,75 @@ config = ROS2ZenohConfig(
 ### Configuration Parameters
 
 - `joint_states_topic`: ROS2 topic to subscribe to for joint states (default: `/joint_states`)
-- `joint_trajectory_topic`: ROS2 topic to publish joint trajectory commands (default: `/arm_controller/joint_trajectory`)
+- `joint_trajectory_topic`: ROS2 topic(s) to publish joint trajectory commands. Can be:
+  - A string: Single topic for all joints (default: `/leader/joint_trajectory`)
+  - A dict: Mapping of joint names to topics, e.g. `{"arm_l_joint1": "/left/topic", "arm_r_joint1": "/right/topic"}`. Useful for robots with split controllers (e.g., dual-arm robots)
 - `joint_names`: List of joint names in the order expected by the robot (required)
 - `domain_id`: ROS2 domain ID (default: 0)
 - `router_ip`: Zenoh router IP address (default: `127.0.0.1`)
 - `router_port`: Zenoh router port (default: 7447)
+- `cameras`: Dictionary of camera configurations (optional, see Camera Configuration below)
+
+### Camera Configuration
+
+You can configure ROS2 topic-based cameras by providing a `cameras` dictionary in the robot config. Each camera subscribes to a ROS2 image topic (compressed or raw).
+
+**Example with cameras:**
+
+```python
+from lerobot_robot_ros2_zenoh import ROS2ZenohConfig, ROS2CameraConfig
+
+config = ROS2ZenohConfig(
+    id="my_robot",
+    joint_names=["joint1", "joint2", "joint3"],
+    joint_states_topic="/joint_states",
+    joint_trajectory_topic="/arm_controller/joint_trajectory",
+    cameras={
+        "cam_head": ROS2CameraConfig(
+            topic="/zed/zed_node/left/image_rect_color/compressed",
+            fps=30,
+            width=640,
+            height=480,
+        ),
+        "cam_wrist_left": ROS2CameraConfig(
+            topic="/camera_left/camera_left/color/image_rect_raw/compressed",
+            fps=30,
+            width=640,
+            height=480,
+        ),
+        "cam_wrist_right": ROS2CameraConfig(
+            topic="/camera_right/camera_right/color/image_rect_raw/compressed",
+            fps=30,
+            width=640,
+            height=480,
+        ),
+    },
+)
+```
+
+**Camera Configuration Parameters:**
+
+- `topic`: ROS2 topic name (required, e.g., `/camera/image/compressed` or `/camera/image_raw`)
+- `fps`: Expected frames per second (optional, for metadata)
+- `width`: Expected frame width in pixels (optional, will be detected from messages)
+- `height`: Expected frame height in pixels (optional, will be detected from messages)
+- `domain_id`: ROS2 domain ID (default: same as robot config)
+- `router_ip`: Zenoh router IP address (default: same as robot config)
+- `router_port`: Zenoh router port (default: same as robot config)
+- `color_mode`: Color mode - `ColorMode.RGB` or `ColorMode.BGR` (default: RGB)
+- `rotation`: Image rotation - `Cv2Rotation.NO_ROTATION`, `ROTATE_90`, `ROTATE_180`, or `ROTATE_270` (default: NO_ROTATION)
+
+**Supported Image Topics:**
+
+- **Compressed images**: Topics ending with `/compressed` (e.g., `/camera/image/compressed`)
+  - Uses `sensor_msgs/msg/CompressedImage` message type
+  - Automatically detects JPEG/PNG compression
+  - More bandwidth-efficient, recommended for network communication
+  
+- **Raw images**: Topics without `/compressed` (e.g., `/camera/image_raw`)
+  - Uses `sensor_msgs/msg/Image` message type
+  - Supports encodings: `rgb8`, `bgr8`, `mono8`, `8UC1`
+  - Higher bandwidth usage, but no compression artifacts
 
 ## Usage
 
@@ -71,9 +135,13 @@ robot = ROS2Zenoh(config)
 # Connect to robot
 robot.connect()
 
-# Get observation
+# Get observation (includes joint positions and camera frames if configured)
 observation = robot.get_observation()
 print(f"Joint positions: {observation}")
+# If cameras are configured:
+# observation["cam_head"] contains the camera frame as numpy array
+# observation["cam_wrist_left"] contains the camera frame as numpy array
+# etc.
 
 # Send action
 action = {
@@ -118,7 +186,7 @@ lerobot-teleoperate \
 - **A/S/D/F/G/H/J**: Alternative keys to decrease joints 1-7
 - **ESC**: Disconnect teleoperator
 
-**Note:** The `joint_names` in the teleop config must match the `joint_names` in the robot config.
+**Important:** The `joint_names` in the teleop config must match the `joint_names` in the robot config, both in order and naming.
 
 ### Recording Data
 
@@ -144,7 +212,7 @@ The Open Manipulator F3M robot has 7 joints:
 - 6 arm joints: `joint1`, `joint2`, `joint3`, `joint4`, `joint5`, `joint6`
 - 1 gripper joint: `rh_r1_joint`
 
-**Important:** When using the `omy_f3m_follower_ai` controller configuration, the gripper joint `rh_r1_joint` is included in the `arm_controller` and can be controlled via the `/arm_controller/joint_trajectory` topic along with all arm joints (similar to `omx_f_follower_ai`).
+**Important:** When using the `omy_f3m_follower_ai` controller configuration, the gripper joint `rh_r1_joint` is included in the `arm_controller` and can be controlled via the `/leader/joint_trajectory` topic along with all arm joints (similar to `omx_f_follower_ai`).
 
 **Example configuration for omy_f3m:**
 
@@ -176,7 +244,122 @@ lerobot-teleoperate \
     --display_data=false
 ```
 
-**Note:** This configuration works with the `omy_f3m_follower_ai` setup where all 7 joints (including the gripper) are controlled via the `arm_controller` using `joint_trajectory_controller/JointTrajectoryController`.
+**Note:** This configuration works with the `omy_f3m_follower_ai` setup where all 7 joints (including the gripper) are controlled via a single `joint_trajectory_controller/JointTrajectoryController` publishing to `/leader/joint_trajectory`.
+
+### FFW BG2 Follower AI (ffw_bg2_follower_ai)
+
+The FFW BG2 robot has 16 joints:
+- 7 left arm joints: `arm_l_joint1` through `arm_l_joint7`
+- 1 left gripper joint: `gripper_l_joint1`
+- 7 right arm joints: `arm_r_joint1` through `arm_r_joint7`
+- 1 right gripper joint: `gripper_r_joint1`
+
+**✨ Preset Configuration Available!**
+
+A preset configuration is available that includes all joint names and camera settings. You can use it with minimal configuration:
+
+**Simple Python usage (using preset):**
+
+```python
+from lerobot_robot_ros2_zenoh import ROS2Zenoh, FFWBG2FollowerAIConfig
+
+# Use preset - all joints and cameras are pre-configured!
+config = FFWBG2FollowerAIConfig(id="ffw_bg2_robot")
+
+# Or override specific settings if needed
+config = FFWBG2FollowerAIConfig(
+    id="ffw_bg2_robot",
+    domain_id=0,  # Override domain ID if needed
+)
+
+robot = ROS2Zenoh(config)
+robot.connect()
+```
+
+**Simple command line usage (using preset):**
+
+```bash
+# Just specify the robot type - everything else is preset!
+lerobot-teleoperate \
+    --robot.type=ffw_bg2_follower_ai \
+    --robot.id=ffw_bg2_robot \
+    --teleop.type=keyboard_joint \
+    --teleop.joint_names="['arm_l_joint1','arm_l_joint2','arm_l_joint3','arm_l_joint4','arm_l_joint5','arm_l_joint6','arm_l_joint7','gripper_l_joint1','arm_r_joint1','arm_r_joint2','arm_r_joint3','arm_r_joint4','arm_r_joint5','arm_r_joint6','arm_r_joint7','gripper_r_joint1']" \
+    --teleop.joint_increment=0.01 \
+    --teleop.id=my_keyboard \
+    --display_data=false
+```
+
+**Advanced: Manual configuration with split topics (if you need to customize):**
+
+```python
+from lerobot_robot_ros2_zenoh import ROS2Zenoh, ROS2ZenohConfig, ROS2CameraConfig
+
+config = ROS2ZenohConfig(
+    id="ffw_bg2_robot",
+    joint_names=[
+        "arm_l_joint1", "arm_l_joint2", "arm_l_joint3", "arm_l_joint4",
+        "arm_l_joint5", "arm_l_joint6", "arm_l_joint7",
+        "gripper_l_joint1",
+        "arm_r_joint1", "arm_r_joint2", "arm_r_joint3", "arm_r_joint4",
+        "arm_r_joint5", "arm_r_joint6", "arm_r_joint7",
+        "gripper_r_joint1",
+    ],
+    joint_states_topic="/joint_states",
+    # Use dict to map joints to different topics
+    joint_trajectory_topic={
+        # Left arm + left gripper → left broadcaster
+        "arm_l_joint1": "/leader/joint_trajectory_command_broadcaster_left/joint_trajectory",
+        "arm_l_joint2": "/leader/joint_trajectory_command_broadcaster_left/joint_trajectory",
+        "arm_l_joint3": "/leader/joint_trajectory_command_broadcaster_left/joint_trajectory",
+        "arm_l_joint4": "/leader/joint_trajectory_command_broadcaster_left/joint_trajectory",
+        "arm_l_joint5": "/leader/joint_trajectory_command_broadcaster_left/joint_trajectory",
+        "arm_l_joint6": "/leader/joint_trajectory_command_broadcaster_left/joint_trajectory",
+        "arm_l_joint7": "/leader/joint_trajectory_command_broadcaster_left/joint_trajectory",
+        "gripper_l_joint1": "/leader/joint_trajectory_command_broadcaster_left/joint_trajectory",
+        # Right arm + right gripper → right broadcaster
+        "arm_r_joint1": "/leader/joint_trajectory_command_broadcaster_right/joint_trajectory",
+        "arm_r_joint2": "/leader/joint_trajectory_command_broadcaster_right/joint_trajectory",
+        "arm_r_joint3": "/leader/joint_trajectory_command_broadcaster_right/joint_trajectory",
+        "arm_r_joint4": "/leader/joint_trajectory_command_broadcaster_right/joint_trajectory",
+        "arm_r_joint5": "/leader/joint_trajectory_command_broadcaster_right/joint_trajectory",
+        "arm_r_joint6": "/leader/joint_trajectory_command_broadcaster_right/joint_trajectory",
+        "arm_r_joint7": "/leader/joint_trajectory_command_broadcaster_right/joint_trajectory",
+        "gripper_r_joint1": "/leader/joint_trajectory_command_broadcaster_right/joint_trajectory",
+    },
+    domain_id=30,
+    cameras={
+        "cam_head": ROS2CameraConfig(
+            topic="/zed/zed_node/left/image_rect_color/compressed",
+            fps=30,
+            width=640,
+            height=480,
+        ),
+        "cam_wrist_left": ROS2CameraConfig(
+            topic="/camera_left/camera_left/color/image_rect_raw/compressed",
+            fps=30,
+            width=640,
+            height=480,
+        ),
+        "cam_wrist_right": ROS2CameraConfig(
+            topic="/camera_right/camera_right/color/image_rect_raw/compressed",
+            fps=30,
+            width=640,
+            height=480,
+        ),
+    },
+)
+```
+
+**Note:** The preset configuration works with the `ffw_bg2_follower_ai` setup where:
+- Left arm and gripper joints are controlled via `/leader/joint_trajectory_command_broadcaster_left/joint_trajectory`
+- Right arm and gripper joints are controlled via `/leader/joint_trajectory_command_broadcaster_right/joint_trajectory`
+- All joints are published to `/joint_states` for state observation
+- The preset includes:
+  - All 16 joint names with correct topic mappings
+  - 3 cameras (head, left wrist, right wrist) with default topics
+  - Default ROS2 topic settings
+  - Default domain ID (30)
 
 ## Requirements
 
@@ -211,3 +394,12 @@ If `lerobot-teleoperate` or other commands don't recognize `ros2_zenoh` as a val
 4. **Test import**: Verify the package can be imported:
    ```bash
    python -c "import lerobot_robot_ros2_zenoh; from lerobot_robot_ros2_zenoh import ROS2ZenohConfig; print('Package imported successfully')"
+   ```
+
+### Multiple trajectory topics not working
+
+If you're using a dict for `joint_trajectory_topic` and joints aren't publishing to the correct topics:
+
+1. **Verify topic mapping**: Ensure all joint names in `joint_names` have corresponding entries in the `joint_trajectory_topic` dict
+2. **Check logs**: Look for warnings about joints not in topic mapping
+3. **Verify publishers**: Check that publishers are created for all unique topics (see connection logs)

@@ -1,6 +1,6 @@
 # lerobot-robot-ros2-zenoh
 
-LeRobot integration for ROS2 robots via Zenoh. This package provides a LeRobot-compatible robot interface that communicates with ROS2 topics using the Zenoh middleware.
+LeRobot integration for ROS 2 robots via Zenoh. This package provides a LeRobot-compatible robot interface that communicates with ROS 2 topics using the Zenoh middleware.
 
 ## Features
 
@@ -15,40 +15,10 @@ LeRobot integration for ROS2 robots via Zenoh. This package provides a LeRobot-c
 1. `zenoh_ros2_sdk` - a local package (not available on PyPI)
 2. Local `lerobot` installation (not PyPI version) for plugin discovery to work
 
-### Installation Steps
-
-**1. Install zenoh_ros2_sdk (local package):**
-
-```bash
-cd ../zenoh_ros2_sdk
-pip install -e .
-```
-
-**2. Install lerobot_robot_ros2_zenoh:**
-
-```bash
-cd ../lerobot_robot_ros2_zenoh
-pip install -e .
-```
-
-**3. Ensure local lerobot is installed (if using in container):**
-
-If you're using this in a Docker container where lerobot is available locally (e.g., at `/root/ros2_ws/src/physical_ai_tools/lerobot`), make sure the local version is installed instead of the PyPI version:
-
-```bash
-# Uninstall PyPI version if present
-pip uninstall -y lerobot
-
-# Install local version in editable mode
-pip install -e /root/ros2_ws/src/physical_ai_tools/lerobot
-```
-
-**Why?** The local lerobot version includes `register_third_party_plugins()` which uses `importlib.metadata` to discover plugins, while the PyPI version may use an older discovery method that doesn't work with packages in `/workspace`.
-
-### Quick Install (from workspace directory)
-
 ```bash
 cd /path/to/workspace
+git clone https://github.com/ROBOTIS-GIT/zenoh_ros2_sdk.git
+git clone https://github.com/ROBOTIS-GIT/lerobot_robot_ros2_zenoh.git
 pip install -e zenoh_ros2_sdk
 pip install -e lerobot_robot_ros2_zenoh
 ```
@@ -252,8 +222,3 @@ If `lerobot-teleoperate` or other commands don't recognize `ros2_zenoh` as a val
 4. **Test import**: Verify the package can be imported:
    ```bash
    python -c "import lerobot_robot_ros2_zenoh; from lerobot_robot_ros2_zenoh import ROS2ZenohConfig; print('Package imported successfully')"
-   ```
-
-## License
-
-Apache 2.0

@@ -6,7 +6,7 @@ LeRobot integration for ROS 2 robots via Zenoh. This package provides a LeRobot-
 
 ## Features
 
-- **Robot Control**: Subscribe to `/joint_states` topic for robot state observations and publish joint trajectory commands to one or multiple topics (supports split controllers for dual-arm robots)
+- **Robot Control**: Subscribe to `/joint_states` for observations and publish `JointTrajectory` or AI Sapiens `JointPositionGainsCommand` commands
 - **Camera Support**: ROS2 topic-based camera support - subscribe to compressed or raw image topics
 - **LeRobot Integration**: Full LeRobot compatibility for data collection, training, and inference
 - **No ROS2 Required**: Uses Zenoh middleware - no ROS2 installation needed
@@ -49,6 +49,12 @@ config = ROS2ZenohConfig(
 - `joint_trajectory_topic`: ROS2 topic(s) to publish joint trajectory commands. Can be:
   - A string: Single topic for all joints (default: `/leader/joint_trajectory`)
   - A dict: Mapping of joint names to topics, e.g. `{"arm_l_joint1": "/left/topic", "arm_r_joint1": "/right/topic"}`. Useful for robots with split controllers (e.g., dual-arm robots)
+- `joint_command_topic`: Optional single topic for non-trajectory commands; takes precedence over `joint_trajectory_topic`
+- `joint_command_message_type`: Command message type (default: `trajectory_msgs/msg/JointTrajectory`)
+- `joint_command_message_definition`: Inline definition for a custom command message
+- `joint_kp`, `joint_kd`, `joint_feedforward`: Scalar or per-joint values used by position-gains commands
+- `hold_uncommanded_joints`: Fill omitted action joints from current `/joint_states` feedback
+- `partial_action_timeout_s`: Maximum wait for feedback needed to complete a partial action
 - `joint_names`: List of joint names in the order expected by the robot (required)
 - `domain_id`: ROS2 domain ID (default: 0)
 - `router_ip`: Zenoh router IP address (default: `127.0.0.1`)
@@ -360,6 +366,87 @@ config = ROS2ZenohConfig(
   - 3 cameras (head, left wrist, right wrist) with default topics
   - Default ROS2 topic settings
   - Default domain ID (30)
+
+### AI Sapiens K1 (ai_sapiens_k1)
+
+The K1 preset uses the canonical 23-joint order. Its ten upper-body joints use
+the ReadyPose gains from `ai_sapiens_sim2real/config/k1_config.yaml`; the twelve
+leg joints and waist joint use zero gains to match the direct A3-to-K1
+publisher. It subscribes to `/joint_states` and publishes
+`ai_sapiens_controller_msgs/msg/JointPositionGainsCommand` to
+`/joint_group_position_controller/commands`.
+
+```python
+from lerobot_robot_ros2_zenoh import AISapiensK1Config, ROS2Zenoh
+
+config = AISapiensK1Config(id="k1")
+robot = ROS2Zenoh(config)
+robot.connect()
+```
+
+The custom message definition is bundled in the preset, so the Zenoh client
+does not need a ROS 2 installation. Every `send_action` call must include all
+commanded `<joint_name>.pos` values. Uncommanded joints are held at their latest
+positions from `/joint_states`.
+
+#### Teleoperate K1 with the FFW A3 mini leader
+
+Start the A3 operator stack so that `/leader/joint_states` is publishing. Put
+K1 in a stable ReadyPose/Fix Stand posture, then run:
+
+First, verify the A3-to-Zenoh connection without sending any K1 commands. Hold
+the A3 in the pose that should correspond to K1 ReadyPose, because the first
+complete sample becomes the neutral pose:
+
+```bash
+lerobot-test-ffw-minileader --domain-id=0 --once
+```
+
+For a continuous raw-position and mapped-target display:
+
+```bash
+lerobot-test-ffw-minileader --domain-id=0 --rate=2
+```
+
+To plot the same values live in Rerun without a ROS 2 installation:
+
+```bash
+lerobot-test-ffw-minileader \
+    --domain-id=0 \
+    --rate=30 \
+    --display-rerun
+```
+
+Rerun displays `a3/raw/*`, `a3/delta/*`, and `k1/target/*` scalar timelines.
+Press `Ctrl+C` in the terminal to stop the diagnostic.
+
+Then start teleoperation:
+
+```bash
+lerobot-teleoperate \
+    --robot.discover_packages_path=lerobot_robot_ros2_zenoh \
+    --teleop.discover_packages_path=lerobot_robot_ros2_zenoh \
+    --robot.type=ai_sapiens_k1 \
+    --robot.id=k1 \
+    --robot.domain_id=0 \
+    --teleop.type=ffw_minileader \
+    --teleop.id=a3_leader \
+    --teleop.domain_id=0 \
+    --fps=30 \
+    --display_data=false
+```
+
+`ffw_minileader` subscribes to `/leader/joint_states`, captures the initial A3
+pose as neutral, and maps arm joints 1–5 on each side to K1’s ten upper-body
+joints. K1 leg and waist targets are filled from live K1 joint feedback.
+
+Do not run `a3_k1_direct_command_publisher` or another publisher to
+`/joint_group_position_controller/commands` at the same time.
+
+> **Safety:** This preset directly drives the K1 joint-group position
+> controller and bypasses the `ai_sapiens_sim2real` state machine. Verify the
+> initial posture, gains, limits, and emergency-stop path before enabling
+> hardware.
 
 ## Requirements
 

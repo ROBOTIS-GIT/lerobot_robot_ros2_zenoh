@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from lerobot.teleoperators.keyboard.teleop_keyboard import KeyboardTeleop, PYNPUT_AVAILABLE
 from lerobot.teleoperators.keyboard.configuration_keyboard import KeyboardTeleopConfig
 from lerobot.teleoperators.config import TeleoperatorConfig
-from lerobot.utils.errors import DeviceNotConnectedError
+from lerobot.errors import DeviceNotConnectedError
 
 if PYNPUT_AVAILABLE:
     from pynput import keyboard

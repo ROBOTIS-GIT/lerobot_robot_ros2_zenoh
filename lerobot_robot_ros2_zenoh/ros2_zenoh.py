@@ -19,6 +19,11 @@ from .config_ros2_zenoh import ROS2ZenohConfig
 
 logger = logging.getLogger(__name__)
 
+JOINT_TRAJECTORY_TYPE = "trajectory_msgs/msg/JointTrajectory"
+JOINT_POSITION_GAINS_TYPE = (
+    "ai_sapiens_controller_msgs/msg/JointPositionGainsCommand"
+)
+
 
 class ROS2Zenoh(Robot):
     """
@@ -60,13 +65,18 @@ class ROS2Zenoh(Robot):
 
     def _build_joint_topic_mapping(self):
         """Build mapping from joint names to trajectory topics."""
-        if isinstance(self.config.joint_trajectory_topic, str):
+        configured_topics = (
+            self.config.joint_command_topic
+            if self.config.joint_command_topic is not None
+            else self.config.joint_trajectory_topic
+        )
+        if isinstance(configured_topics, str):
             # Single topic for all joints
-            topic = self.config.joint_trajectory_topic
+            topic = configured_topics
             self._joint_to_topic = {joint: topic for joint in self.config.joint_names}
-        elif isinstance(self.config.joint_trajectory_topic, dict):
+        elif isinstance(configured_topics, dict):
             # Dict mapping joint names to topics
-            self._joint_to_topic = self.config.joint_trajectory_topic.copy()
+            self._joint_to_topic = configured_topics.copy()
             # Fill in any missing joints with the first topic found (or raise error)
             if not self._joint_to_topic:
                 raise ValueError("joint_trajectory_topic dict cannot be empty")
@@ -80,7 +90,8 @@ class ROS2Zenoh(Robot):
                     self._joint_to_topic[joint] = default_topic
         else:
             raise ValueError(
-                f"joint_trajectory_topic must be str or dict, got {type(self.config.joint_trajectory_topic)}"
+                "Configured joint command topic must be str or dict, "
+                f"got {type(configured_topics)}"
             )
 
     def _load_message_types(self):
@@ -89,15 +100,36 @@ class ROS2Zenoh(Robot):
         if not load_message_type("sensor_msgs/msg/JointState"):
             raise RuntimeError("Failed to load sensor_msgs/msg/JointState message type")
 
-        # Load JointTrajectory message type
-        if not load_message_type("trajectory_msgs/msg/JointTrajectory"):
-            raise RuntimeError("Failed to load trajectory_msgs/msg/JointTrajectory message type")
+        command_type = self.config.joint_command_message_type
+        if command_type == JOINT_TRAJECTORY_TYPE:
+            if not load_message_type(JOINT_TRAJECTORY_TYPE):
+                raise RuntimeError(
+                    "Failed to load trajectory_msgs/msg/JointTrajectory message type"
+                )
+            if not load_message_type("trajectory_msgs/msg/JointTrajectoryPoint"):
+                raise RuntimeError(
+                    "Failed to load trajectory_msgs/msg/JointTrajectoryPoint message type"
+                )
+        elif command_type == JOINT_POSITION_GAINS_TYPE:
+            configured_topic = (
+                self.config.joint_command_topic
+                if self.config.joint_command_topic is not None
+                else self.config.joint_trajectory_topic
+            )
+            if not isinstance(configured_topic, str):
+                raise ValueError(
+                    "JointPositionGainsCommand requires one string command topic"
+                )
+            if not self.config.joint_command_message_definition:
+                raise ValueError(
+                    "JointPositionGainsCommand requires joint_command_message_definition"
+                )
+        else:
+            raise ValueError(f"Unsupported joint command message type: {command_type}")
 
-        # Load JointTrajectoryPoint message type (dependency)
-        if not load_message_type("trajectory_msgs/msg/JointTrajectoryPoint"):
-            raise RuntimeError("Failed to load trajectory_msgs/msg/JointTrajectoryPoint message type")
-
-        # Load builtin_interfaces/Time (dependency)
+        # Both command messages contain a std_msgs/Header.
+        if not load_message_type("std_msgs/msg/Header"):
+            raise RuntimeError("Failed to load std_msgs/msg/Header message type")
         if not load_message_type("builtin_interfaces/msg/Time"):
             raise RuntimeError("Failed to load builtin_interfaces/msg/Time message type")
 
@@ -191,7 +223,8 @@ class ROS2Zenoh(Robot):
                 if topic not in self._joint_trajectory_publishers:
                     self._joint_trajectory_publishers[topic] = ROS2Publisher(
                         topic=topic,
-                        msg_type="trajectory_msgs/msg/JointTrajectory",
+                        msg_type=self.config.joint_command_message_type,
+                        msg_definition=self.config.joint_command_message_definition,
                         domain_id=self.config.domain_id,
                         router_ip=self.config.router_ip,
                         router_port=self.config.router_port,
@@ -346,6 +379,9 @@ class ROS2Zenoh(Robot):
         if not self._connected:
             raise ConnectionError(f"{self} is not connected.")
 
+        if self.config.joint_command_message_type == JOINT_POSITION_GAINS_TYPE:
+            return self._send_position_gains_action(action)
+
         try:
             # Get message classes for JointTrajectoryPoint, Duration, Header, and Time
             JointTrajectoryPoint = get_message_class("trajectory_msgs/msg/JointTrajectoryPoint")
@@ -420,3 +456,113 @@ class ROS2Zenoh(Robot):
         except Exception as e:
             logger.error(f"Error sending action: {e}", exc_info=True)
             raise
+
+    def _send_position_gains_action(
+        self, action: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Publish a controller-ordered JointPositionGainsCommand."""
+        try:
+            missing_joints = [
+                joint_name
+                for joint_name in self.config.joint_names
+                if f"{joint_name}.pos" not in action
+            ]
+            completed_action = self._complete_position_action(
+                action, missing_joints
+            )
+
+            Header = get_message_class("std_msgs/msg/Header")
+            Time = get_message_class("builtin_interfaces/msg/Time")
+            if Header is None or Time is None:
+                raise RuntimeError("Failed to get Header or Time message class")
+
+            topic = next(iter(self._joint_to_topic.values()))
+            publisher = self._joint_trajectory_publishers.get(topic)
+            if publisher is None:
+                raise RuntimeError(f"No publisher for command topic '{topic}'")
+
+            joint_count = len(self.config.joint_names)
+            positions = np.asarray(
+                [
+                    float(completed_action[f"{joint_name}.pos"])
+                    for joint_name in self.config.joint_names
+                ],
+                dtype=np.float64,
+            )
+            feedforward = self._expand_joint_parameter(
+                self.config.joint_feedforward, joint_count, "joint_feedforward"
+            )
+            kp = self._expand_joint_parameter(
+                self.config.joint_kp, joint_count, "joint_kp"
+            )
+            kd = self._expand_joint_parameter(
+                self.config.joint_kd, joint_count, "joint_kd"
+            )
+
+            publisher.publish(
+                header=Header(stamp=Time(sec=0, nanosec=0), frame_id=""),
+                positions=positions,
+                feedforward=feedforward,
+                kp=kp,
+                kd=kd,
+            )
+            return completed_action
+        except Exception as e:
+            logger.error(f"Error sending position-gains action: {e}", exc_info=True)
+            raise
+
+    def _complete_position_action(
+        self, action: Dict[str, Any], missing_joints: list[str]
+    ) -> Dict[str, Any]:
+        """Fill omitted joints from live feedback when partial actions are enabled."""
+        completed_action = dict(action)
+        if not missing_joints:
+            return completed_action
+        if not self.config.hold_uncommanded_joints:
+            missing_keys = [f"{joint}.pos" for joint in missing_joints]
+            raise ValueError(
+                "JointPositionGainsCommand requires every configured joint; "
+                f"missing action keys: {missing_keys}"
+            )
+        if self.config.partial_action_timeout_s <= 0.0:
+            raise ValueError("partial_action_timeout_s must be positive")
+
+        deadline = time.monotonic() + self.config.partial_action_timeout_s
+        while True:
+            with self._state_lock:
+                latest_state = (
+                    self._latest_joint_state.copy()
+                    if self._latest_joint_state is not None
+                    else {}
+                )
+
+            unavailable = [
+                joint for joint in missing_joints if joint not in latest_state
+            ]
+            if not unavailable:
+                for joint in missing_joints:
+                    completed_action[f"{joint}.pos"] = latest_state[joint]
+                return completed_action
+
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    "Cannot hold uncommanded joints without current feedback; "
+                    f"missing from {self.config.joint_states_topic}: {unavailable}"
+                )
+            time.sleep(0.01)
+
+    @staticmethod
+    def _expand_joint_parameter(
+        value: Any, joint_count: int, parameter_name: str
+    ) -> np.ndarray:
+        """Expand a scalar gain or validate a per-joint gain sequence."""
+        if np.isscalar(value):
+            return np.full(joint_count, float(value), dtype=np.float64)
+
+        result = np.asarray(value, dtype=np.float64)
+        if result.ndim != 1 or len(result) != joint_count:
+            raise ValueError(
+                f"{parameter_name} must be a scalar or contain {joint_count} values, "
+                f"got shape {result.shape}"
+            )
+        return result

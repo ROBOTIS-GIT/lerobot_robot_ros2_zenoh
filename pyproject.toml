@@ -28,7 +28,12 @@ classifiers = [
 
 dependencies = [
     "lerobot",
+    "zenoh-ros2-sdk",
 ]
+
+[project.scripts]
+lerobot-teleoperate = "lerobot.teleoperate:teleoperate"
+lerobot-test-ffw-minileader = "lerobot_robot_ros2_zenoh.test_ffw_minileader:main"
 
 [project.optional-dependencies]
 dev = [

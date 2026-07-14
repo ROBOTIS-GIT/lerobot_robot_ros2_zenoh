@@ -4,25 +4,36 @@ LeRobot ROS2 Zenoh Robot Integration
 A LeRobot-compatible robot interface that communicates via ROS2 topics using Zenoh.
 """
 
-from lerobot.robots.config import RobotConfig
-from .config_ros2_zenoh import ROS2ZenohConfig
-from .ros2_zenoh import ROS2Zenoh
-from .config_ros2_camera import ROS2CameraConfig
-from .camera_ros2 import ROS2Camera
-from .config_ffw_bg2 import FFWBG2FollowerAIConfig
+from importlib import import_module
 
-# Import keyboard joint teleoperator to register it
-from .keyboard_joint_teleop import KeyboardJointTeleopConfig, KeyboardJointTeleop
 
-# Auto-register the config classes when the package is imported
-RobotConfig.register_subclass(ROS2ZenohConfig)
+_LAZY_EXPORTS = {
+    "ROS2ZenohConfig": (".config_ros2_zenoh", "ROS2ZenohConfig"),
+    "ROS2Zenoh": (".ros2_zenoh", "ROS2Zenoh"),
+    "ROS2CameraConfig": (".config_ros2_camera", "ROS2CameraConfig"),
+    "ROS2Camera": (".camera_ros2", "ROS2Camera"),
+    "FFWBG2FollowerAIConfig": (".config_ffw_bg2", "FFWBG2FollowerAIConfig"),
+    "AISapiensK1Config": (".config_ai_sapiens_k1", "AISapiensK1Config"),
+    "FFWMiniLeaderConfig": (".config_ffw_minileader", "FFWMiniLeaderConfig"),
+    "FFWMiniLeader": (".ffw_minileader", "FFWMiniLeader"),
+    "KeyboardJointTeleopConfig": (
+        ".keyboard_joint_teleop",
+        "KeyboardJointTeleopConfig",
+    ),
+    "KeyboardJointTeleop": (".keyboard_joint_teleop", "KeyboardJointTeleop"),
+}
+
 
 __all__ = [
-    "ROS2ZenohConfig",
-    "ROS2Zenoh",
-    "ROS2CameraConfig",
-    "ROS2Camera",
-    "FFWBG2FollowerAIConfig",
-    "KeyboardJointTeleopConfig",
-    "KeyboardJointTeleop",
+    *_LAZY_EXPORTS,
 ]
+
+
+def __getattr__(name):
+    if name not in _LAZY_EXPORTS:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+    module_name, attribute_name = _LAZY_EXPORTS[name]
+    value = getattr(import_module(module_name, __name__), attribute_name)
+    globals()[name] = value
+    return value

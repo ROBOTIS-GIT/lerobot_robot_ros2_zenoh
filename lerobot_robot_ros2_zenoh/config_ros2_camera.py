@@ -35,9 +35,6 @@ class ROS2CameraConfig(CameraConfig):
 
     Attributes:
         topic: ROS2 topic name to subscribe to (e.g., "/camera/image/compressed")
-        domain_id: ROS2 domain ID (default: 0)
-        router_ip: Zenoh router IP address (default: "127.0.0.1")
-        router_port: Zenoh router port (default: 7447)
         fps: Expected frames per second (optional, for metadata)
         width: Expected frame width in pixels (optional, will be detected from messages)
         height: Expected frame height in pixels (optional, will be detected from messages)
@@ -47,9 +44,6 @@ class ROS2CameraConfig(CameraConfig):
     """
 
     topic: str
-    domain_id: int = 0
-    router_ip: str = "127.0.0.1"
-    router_port: int = 7447
     color_mode: ColorMode = ColorMode.RGB
     rotation: Cv2Rotation = Cv2Rotation.NO_ROTATION
     warmup_s: int = 1

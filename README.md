@@ -37,11 +37,11 @@ config = ROS2ZenohConfig(
     joint_states_topic="/joint_states",
     joint_trajectory_topic="/arm_controller/joint_trajectory",
     joint_names=["joint1", "joint2", "joint3", "joint4", "joint5"],
-    domain_id=30,
-    router_ip="127.0.0.1",
-    router_port=7447,
 )
 ```
+
+Zenoh connection and ROS graph settings are read directly from the environment
+by `zenoh_ros2_sdk`; they are not part of the LeRobot configuration.
 
 ### Configuration Parameters
 
@@ -56,9 +56,6 @@ config = ROS2ZenohConfig(
 - `hold_uncommanded_joints`: Fill omitted action joints from current `/joint_states` feedback
 - `partial_action_timeout_s`: Maximum wait for feedback needed to complete a partial action
 - `joint_names`: List of joint names in the order expected by the robot (required)
-- `domain_id`: ROS2 domain ID (default: 0)
-- `router_ip`: Zenoh router IP address (default: `127.0.0.1`)
-- `router_port`: Zenoh router port (default: 7447)
 - `cameras`: Dictionary of camera configurations (optional, see Camera Configuration below)
 
 ### Camera Configuration
@@ -104,9 +101,6 @@ config = ROS2ZenohConfig(
 - `fps`: Expected frames per second (optional, for metadata)
 - `width`: Expected frame width in pixels (optional, will be detected from messages)
 - `height`: Expected frame height in pixels (optional, will be detected from messages)
-- `domain_id`: ROS2 domain ID (default: same as robot config)
-- `router_ip`: Zenoh router IP address (default: same as robot config)
-- `router_port`: Zenoh router port (default: same as robot config)
 - `color_mode`: Color mode - `ColorMode.RGB` or `ColorMode.BGR` (default: RGB)
 - `rotation`: Image rotation - `Cv2Rotation.NO_ROTATION`, `ROTATE_90`, `ROTATE_180`, or `ROTATE_270` (default: NO_ROTATION)
 
@@ -177,7 +171,6 @@ lerobot-teleoperate \
     --robot.joint_names="['joint1','joint2','joint3','joint4','joint5','joint6','rh_r1_joint']" \
     --robot.joint_states_topic=/joint_states \
     --robot.joint_trajectory_topic=/leader/joint_trajectory \
-    --robot.domain_id=30 \
     --teleop.type=keyboard_joint \
     --teleop.joint_names="['joint1','joint2','joint3','joint4','joint5','joint6','rh_r1_joint']" \
     --teleop.joint_increment=0.01 \
@@ -230,7 +223,6 @@ config = ROS2ZenohConfig(
     joint_names=["joint1", "joint2", "joint3", "joint4", "joint5", "joint6", "rh_r1_joint"],
     joint_states_topic="/joint_states",
     joint_trajectory_topic="/leader/joint_trajectory",
-    domain_id=30,
 )
 ```
 
@@ -275,7 +267,7 @@ config = FFWBG2FollowerAIConfig(id="ffw_bg2_robot")
 # Or override specific settings if needed
 config = FFWBG2FollowerAIConfig(
     id="ffw_bg2_robot",
-    domain_id=0,  # Override domain ID if needed
+    joint_states_topic="/custom/joint_states",
 )
 
 robot = ROS2Zenoh(config)
@@ -333,7 +325,6 @@ config = ROS2ZenohConfig(
         "arm_r_joint7": "/leader/joint_trajectory_command_broadcaster_right/joint_trajectory",
         "gripper_r_joint1": "/leader/joint_trajectory_command_broadcaster_right/joint_trajectory",
     },
-    domain_id=30,
     cameras={
         "cam_head": ROS2CameraConfig(
             topic="/zed/zed_node/left/image_rect_color/compressed",
@@ -389,59 +380,112 @@ does not need a ROS 2 installation. Every `send_action` call must include all
 commanded `<joint_name>.pos` values. Uncommanded joints are held at their latest
 positions from `/joint_states`.
 
-#### Teleoperate K1 with the FFW A3 mini leader
+#### K1 workflow with the FFW A3 mini leader
 
 Start the A3 operator stack so that `/leader/joint_states` is publishing. Put
-K1 in a stable ReadyPose/Fix Stand posture, then run:
+K1 in a stable ReadyPose/Fix Stand posture before sending commands.
 
-First, verify the A3-to-Zenoh connection without sending any K1 commands. Hold
-the A3 in the pose that should correspond to K1 ReadyPose, because the first
-complete sample becomes the neutral pose:
+##### 1. Verify the mini-leader connection
+
+Activate the Conda environment, configure this computer as a Zenoh client of
+the router at `192.168.60.162:7447`, and verify the connection without sending
+any K1 commands:
 
 ```bash
-lerobot-test-ffw-minileader --domain-id=0 --once
+conda activate lerobot-zenoh
+export ZENOH_CONFIG_OVERRIDE='transport/shared_memory/enabled=true;mode="client";connect/endpoints=["tcp/192.168.60.162:7447"]'
+
+lerobot-test-ffw-minileader --once
 ```
 
-For a continuous raw-position and mapped-target display:
+For a continuous raw-position and mapped-target display in the same terminal:
 
 ```bash
-lerobot-test-ffw-minileader --domain-id=0 --rate=2
+lerobot-test-ffw-minileader --rate=2
 ```
 
 To plot the same values live in Rerun without a ROS 2 installation:
 
 ```bash
 lerobot-test-ffw-minileader \
-    --domain-id=0 \
     --rate=30 \
     --display-rerun
 ```
 
-Rerun displays `a3/raw/*`, `a3/delta/*`, and `k1/target/*` scalar timelines.
-Press `Ctrl+C` in the terminal to stop the diagnostic.
+Rerun displays `a3/raw/*` and `k1/target/*` scalar timelines. Shoulder and
+wrist targets equal their corresponding raw A3 positions. Both elbow targets
+add the configured `elbow_offset_deg` (default: `+90.0` degrees), matching
+`a3_k1_joint_state_command_publisher.py`. No neutral subtraction or scaling is
+applied by the LeRobot teleoperator. Press `Ctrl+C` to stop the diagnostic.
 
-Then start teleoperation:
+##### 2. Teleoperate mini leader → K1
+
+The following block is standalone and can be pasted into a new terminal:
 
 ```bash
+conda activate lerobot-zenoh
+export ZENOH_CONFIG_OVERRIDE='transport/shared_memory/enabled=true;mode="client";connect/endpoints=["tcp/192.168.60.162:7447"]'
+
 lerobot-teleoperate \
     --robot.discover_packages_path=lerobot_robot_ros2_zenoh \
     --teleop.discover_packages_path=lerobot_robot_ros2_zenoh \
     --robot.type=ai_sapiens_k1 \
     --robot.id=k1 \
-    --robot.domain_id=0 \
     --teleop.type=ffw_minileader \
     --teleop.id=a3_leader \
-    --teleop.domain_id=0 \
+    --teleop.elbow_offset_deg=90.0 \
     --fps=30 \
     --display_data=false
 ```
 
-`ffw_minileader` subscribes to `/leader/joint_states`, captures the initial A3
-pose as neutral, and maps arm joints 1–5 on each side to K1’s ten upper-body
-joints. K1 leg and waist targets are filled from live K1 joint feedback.
+`ffw_minileader` subscribes to `/leader/joint_states` and directly maps arm
+joints 1–5 on each side to K1’s ten upper-body joints. Non-elbow target values
+equal their raw source positions. The left and right elbow targets equal their
+raw source positions plus `math.radians(elbow_offset_deg)`. K1 leg and waist
+targets are filled from live K1 joint feedback.
+
+This assumes the A3 and K1 mapped joints already use compatible zero positions
+and signs. The first command is the current raw A3 position, so verify the
+reported angles with the read-only diagnostic before enabling K1 commands.
+
+##### 3. Record a LeRobot dataset
+
+The installed LeRobot version does not provide a `lerobot-record` executable,
+so invoke its record module with `python -m lerobot.record`:
+
+```bash
+conda activate lerobot-zenoh
+export ZENOH_CONFIG_OVERRIDE='transport/shared_memory/enabled=true;mode="client";connect/endpoints=["tcp/192.168.60.162:7447"]'
+
+python -m lerobot.record \
+    --robot.discover_packages_path=lerobot_robot_ros2_zenoh \
+    --teleop.discover_packages_path=lerobot_robot_ros2_zenoh \
+    --robot.type=ai_sapiens_k1 \
+    --robot.id=k1 \
+    --teleop.type=ffw_minileader \
+    --teleop.id=a3_leader \
+    --teleop.elbow_offset_deg=90.0 \
+    --dataset.repo_id=eunsung/k1_minileader_demo \
+    --dataset.root=/home/eunsung/Downloads/datasets/k1_minileader_demo \
+    --dataset.single_task="Teleoperate the K1 upper body with the mini leader" \
+    --dataset.fps=30 \
+    --dataset.num_episodes=10 \
+    --dataset.episode_time_s=60 \
+    --dataset.reset_time_s=15 \
+    --dataset.video=false \
+    --dataset.push_to_hub=false \
+    --display_data=false \
+    --play_sounds=false
+```
+
+This records all 23 K1 joint positions from `/joint_states` as the observation
+and the complete 23-joint command sent to K1 as the action. The ten mapped
+upper-body actions contain the mini-leader targets, including the configured
+elbow offset. The raw `/leader/joint_states` message is not stored as a
+separate dataset feature, and the current K1 preset does not configure cameras.
 
 Do not run `a3_k1_direct_command_publisher` or another publisher to
-`/joint_group_position_controller/commands` at the same time.
+`/joint_group_position_controller/commands` while teleoperating or recording.
 
 > **Safety:** This preset directly drives the K1 joint-group position
 > controller and bypasses the `ai_sapiens_sim2real` state machine. Verify the

@@ -127,6 +127,3 @@ class AISapiensK1Config(ROS2ZenohConfig):
     joint_names: list[str] = field(
         default_factory=lambda: AI_SAPIENS_K1_DEFAULT_JOINT_NAMES.copy()
     )
-    domain_id: int = 0
-    router_ip: str = "127.0.0.1"
-    router_port: int = 7447

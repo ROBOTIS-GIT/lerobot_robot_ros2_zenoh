@@ -68,7 +68,6 @@ class FFWBG2FollowerAIConfig(ROS2ZenohConfig):
         # Override specific settings
         config = FFWBG2FollowerAIConfig(
             id="my_robot",
-            domain_id=0,  # Override domain ID
             # Cameras are already configured, but you can override them:
             cameras={
                 "cam_head": ROS2CameraConfig(
@@ -104,7 +103,4 @@ class FFWBG2FollowerAIConfig(ROS2ZenohConfig):
         "gripper_r_joint1": "/leader/joint_trajectory_command_broadcaster_right/joint_trajectory",
     })
     joint_names: list[str] = field(default_factory=lambda: FFW_BG2_DEFAULT_JOINT_NAMES.copy())
-    domain_id: int = 30
-    router_ip: str = "127.0.0.1"
-    router_port: int = 7447
     cameras: dict[str, CameraConfig] = field(default_factory=_ffw_bg2_default_cameras)

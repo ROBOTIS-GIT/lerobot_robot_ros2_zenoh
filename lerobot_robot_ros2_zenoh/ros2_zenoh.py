@@ -212,9 +212,6 @@ class ROS2Zenoh(Robot):
                 topic=self.config.joint_states_topic,
                 msg_type="sensor_msgs/msg/JointState",
                 callback=self._joint_state_callback,
-                domain_id=self.config.domain_id,
-                router_ip=self.config.router_ip,
-                router_port=self.config.router_port,
             )
 
             # Create publishers for joint trajectory (one per unique topic)
@@ -225,9 +222,6 @@ class ROS2Zenoh(Robot):
                         topic=topic,
                         msg_type=self.config.joint_command_message_type,
                         msg_definition=self.config.joint_command_message_definition,
-                        domain_id=self.config.domain_id,
-                        router_ip=self.config.router_ip,
-                        router_port=self.config.router_port,
                     )
                     logger.info(f"Created publisher for trajectory topic: {topic}")
 
@@ -241,7 +235,7 @@ class ROS2Zenoh(Robot):
                     raise
 
             self._connected = True
-            logger.info(f"Connected to ROS2 robot via Zenoh (domain_id={self.config.domain_id})")
+            logger.info("Connected to ROS2 robot via Zenoh")
 
             # Configure the robot (no-op for ROS2, but required by interface)
             self.configure()

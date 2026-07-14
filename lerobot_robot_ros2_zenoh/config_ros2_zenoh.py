@@ -34,9 +34,6 @@ class ROS2ZenohConfig(RobotConfig):
         partial_action_timeout_s: Maximum wait for joint feedback needed to
             complete a partial position-gains action.
         joint_names: List of joint names in the order expected by the robot
-        domain_id: ROS2 domain ID (default: 0)
-        router_ip: Zenoh router IP address (default: "127.0.0.1")
-        router_port: Zenoh router port (default: 7447)
         cameras: Dictionary of camera configurations keyed by camera name
     """
     joint_states_topic: str = "/joint_states"
@@ -50,7 +47,4 @@ class ROS2ZenohConfig(RobotConfig):
     hold_uncommanded_joints: bool = False
     partial_action_timeout_s: float = 2.0
     joint_names: List[str] = field(default_factory=list)
-    domain_id: int = 30
-    router_ip: str = "127.0.0.1"
-    router_port: int = 7447
     cameras: dict[str, CameraConfig] = field(default_factory=dict)

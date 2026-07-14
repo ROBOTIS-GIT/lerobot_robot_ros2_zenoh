@@ -16,7 +16,7 @@ from zenoh_ros2_sdk import ROS2Subscriber, load_message_type, get_message_class
 
 from lerobot.cameras.camera import Camera
 from lerobot.cameras.configs import ColorMode
-from lerobot.utils.errors import DeviceNotConnectedError
+from lerobot.errors import DeviceNotConnectedError
 from lerobot.cameras.utils import get_cv2_rotation
 
 from .config_ros2_camera import ROS2CameraConfig
@@ -127,9 +127,6 @@ class ROS2Camera(Camera):
                 topic=self.config.topic,
                 msg_type=self.msg_type,
                 callback=self._image_callback,
-                domain_id=self.config.domain_id,
-                router_ip=self.config.router_ip,
-                router_port=self.config.router_port,
             )
 
             self._connected = True

@@ -14,10 +14,11 @@ from .config_ffw_minileader import FFWMiniLeaderConfig
 
 
 logger = logging.getLogger(__name__)
+_K1_ELBOW_JOINTS = frozenset({"left_elbow_joint", "right_elbow_joint"})
 
 
 class FFWMiniLeader(Teleoperator):
-    """Map A3 leader joint states to K1 upper-body position targets."""
+    """Map A3 leader positions to K1, including the configured elbow offset."""
 
     config_class = FFWMiniLeaderConfig
     name = "ffw_minileader"
@@ -30,27 +31,16 @@ class FFWMiniLeader(Teleoperator):
         self._state_lock = threading.Lock()
         self._first_sample = threading.Event()
         self._latest_positions: dict[str, float] = {}
-        self._neutral_positions: dict[str, float] = {}
         self._latest_sample_time: float | None = None
         self._validate_config()
 
     def _validate_config(self) -> None:
         if self.config.connect_timeout_s <= 0.0:
             raise ValueError("connect_timeout_s must be positive")
-        if self.config.sample_timeout_s <= 0.0:
-            raise ValueError("sample_timeout_s must be positive")
-
-        source_joints = set(self.config.joint_mapping)
-        if source_joints != set(self.config.joint_scales):
-            raise ValueError("joint_scales keys must match joint_mapping keys")
-        if source_joints != set(self.config.joint_offsets):
-            raise ValueError("joint_offsets keys must match joint_mapping keys")
-
-        target_joints = set(self.config.joint_mapping.values())
-        if target_joints != set(self.config.target_neutrals):
-            raise ValueError(
-                "target_neutrals keys must match joint_mapping target joints"
-            )
+        if not math.isfinite(self.config.elbow_offset_deg):
+            raise ValueError("elbow_offset_deg must be finite")
+        if not self.config.joint_mapping:
+            raise ValueError("joint_mapping cannot be empty")
 
     @property
     def action_features(self) -> dict[str, type]:
@@ -83,9 +73,6 @@ class FFWMiniLeader(Teleoperator):
             topic=self.config.joint_states_topic,
             msg_type="sensor_msgs/msg/JointState",
             callback=self._joint_state_callback,
-            domain_id=self.config.domain_id,
-            router_ip=self.config.router_ip,
-            router_port=self.config.router_port,
         )
 
         if not self._first_sample.wait(timeout=self.config.connect_timeout_s):
@@ -99,9 +86,8 @@ class FFWMiniLeader(Teleoperator):
         self._connected = True
         self.configure()
         logger.info(
-            "Connected FFW mini leader on %s (domain_id=%s)",
+            "Connected FFW mini leader on %s",
             self.config.joint_states_topic,
-            self.config.domain_id,
         )
 
     def _joint_state_callback(self, msg: Any) -> None:
@@ -119,8 +105,6 @@ class FFWMiniLeader(Teleoperator):
                 self._latest_positions = {
                     joint: positions[joint] for joint in required
                 }
-                if not self._neutral_positions:
-                    self._neutral_positions = self._latest_positions.copy()
                 self._latest_sample_time = time.monotonic()
             self._first_sample.set()
         except Exception:
@@ -138,33 +122,23 @@ class FFWMiniLeader(Teleoperator):
                 "FFWMiniLeader is not connected. Call connect() first."
             )
 
-        positions, neutrals, sample_age = self.get_leader_snapshot()
-        if sample_age > self.config.sample_timeout_s:
-            raise RuntimeError(
-                f"FFW mini leader sample is stale ({sample_age:.3f}s > "
-                f"{self.config.sample_timeout_s:.3f}s)"
-            )
+        positions, _ = self.get_leader_snapshot()
 
-        action = {}
-        for source_joint, target_joint in self.config.joint_mapping.items():
-            neutral = (
-                neutrals[source_joint]
-                if self.config.use_first_sample_as_zero
+        elbow_offset_rad = math.radians(self.config.elbow_offset_deg)
+        return {
+            f"{target_joint}.pos": positions[source_joint]
+            + (
+                elbow_offset_rad
+                if target_joint in _K1_ELBOW_JOINTS
                 else 0.0
             )
-            target = (
-                self.config.target_neutrals[target_joint]
-                + self.config.joint_offsets[source_joint]
-                + self.config.joint_scales[source_joint]
-                * (positions[source_joint] - neutral)
-            )
-            action[f"{target_joint}.pos"] = target
-        return action
+            for source_joint, target_joint in self.config.joint_mapping.items()
+        }
 
     def get_leader_snapshot(
         self,
-    ) -> tuple[dict[str, float], dict[str, float], float]:
-        """Return raw positions, captured neutrals, and sample age."""
+    ) -> tuple[dict[str, float], float]:
+        """Return raw positions and sample age."""
         if not self.is_connected:
             raise DeviceNotConnectedError(
                 "FFWMiniLeader is not connected. Call connect() first."
@@ -172,12 +146,11 @@ class FFWMiniLeader(Teleoperator):
 
         with self._state_lock:
             positions = self._latest_positions.copy()
-            neutrals = self._neutral_positions.copy()
             sample_time = self._latest_sample_time
 
         if sample_time is None:
             raise RuntimeError("No FFW mini leader sample is available")
-        return positions, neutrals, time.monotonic() - sample_time
+        return positions, time.monotonic() - sample_time
 
     def send_feedback(self, feedback: dict[str, Any]) -> None:
         pass

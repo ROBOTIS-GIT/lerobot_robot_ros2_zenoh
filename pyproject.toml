@@ -7,7 +7,7 @@ name = "lerobot_robot_ros2_zenoh"
 version = "0.1.0"
 description = "LeRobot integration for ROS2 robots via Zenoh"
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.10"
 license = {text = "Apache-2.0"}
 authors = [
     {name = "Woojin Wie", email = "wwj@robotis.com"},
@@ -20,10 +20,9 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Robotics",
     "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.8",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
 ]
 
 dependencies = [
@@ -34,6 +33,7 @@ dependencies = [
 [project.scripts]
 lerobot-teleoperate = "lerobot.teleoperate:teleoperate"
 lerobot-test-ffw-minileader = "lerobot_robot_ros2_zenoh.test_ffw_minileader:main"
+lerobot-check-k1-recording = "lerobot_robot_ros2_zenoh.check_k1_recording:main"
 
 [project.optional-dependencies]
 dev = [

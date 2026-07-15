@@ -5,9 +5,10 @@ This robot interface communicates with ROS2 via Zenoh, subscribing to joint stat
 and publishing joint trajectory commands.
 """
 import logging
+import math
 import threading
 import time
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, Optional
 import numpy as np
 
 from zenoh_ros2_sdk import ROS2Publisher, ROS2Subscriber, load_message_type, get_message_class
@@ -15,6 +16,8 @@ from zenoh_ros2_sdk import ROS2Publisher, ROS2Subscriber, load_message_type, get
 from lerobot.cameras import make_cameras_from_configs
 from lerobot.robots import Robot
 
+from .camera_ros2 import ROS2Camera
+from .config_ros2_camera import ROS2CameraConfig
 from .config_ros2_zenoh import ROS2ZenohConfig
 
 logger = logging.getLogger(__name__)
@@ -43,6 +46,15 @@ class ROS2Zenoh(Robot):
         # Validate joint names
         if not self.config.joint_names:
             raise ValueError("joint_names must be provided in config")
+        self._observation_joint_names = self._resolve_feature_joint_names(
+            self.config.observation_joint_names,
+            "observation_joint_names",
+        )
+        self._action_joint_names = self._resolve_feature_joint_names(
+            self.config.action_joint_names,
+            "action_joint_names",
+        )
+        self._validate_config()
 
         # State storage
         self._latest_joint_state: Optional[Dict[str, float]] = None
@@ -57,11 +69,76 @@ class ROS2Zenoh(Robot):
         self._joint_to_topic: Dict[str, str] = {}
         self._build_joint_topic_mapping()
 
-        # Initialize cameras from config
-        self.cameras = make_cameras_from_configs(config.cameras)
+        # Initialize ROS 2 cameras locally because LeRobot's built-in factory
+        # only handles its built-in OpenCV and RealSense camera types.
+        self.cameras = {}
+        for key, camera_config in config.cameras.items():
+            if isinstance(camera_config, ROS2CameraConfig):
+                self.cameras[key] = ROS2Camera(camera_config)
+            else:
+                self.cameras.update(
+                    make_cameras_from_configs({key: camera_config})
+                )
 
         # Load message types
         self._load_message_types()
+
+    def _resolve_feature_joint_names(
+        self,
+        configured_names: list[str] | None,
+        field_name: str,
+    ) -> list[str]:
+        """Resolve and validate a dataset/policy joint feature list."""
+        names = (
+            list(self.config.joint_names)
+            if configured_names is None
+            else list(configured_names)
+        )
+        if not names:
+            raise ValueError(f"{field_name} must not be empty")
+        if len(set(names)) != len(names):
+            raise ValueError(f"{field_name} must not contain duplicates")
+        unknown = [name for name in names if name not in self.config.joint_names]
+        if unknown:
+            raise ValueError(
+                f"{field_name} contains joints outside controller joint_names: "
+                f"{unknown}"
+            )
+        return names
+
+    def _validate_config(self) -> None:
+        if len(set(self.config.joint_names)) != len(self.config.joint_names):
+            raise ValueError("joint_names must not contain duplicates")
+        if self.config.joint_state_timeout_s <= 0.0:
+            raise ValueError("joint_state_timeout_s must be positive")
+        if self.config.partial_action_timeout_s <= 0.0:
+            raise ValueError("partial_action_timeout_s must be positive")
+        if (
+            self._action_joint_names != self.config.joint_names
+            and self.config.joint_command_message_type
+            != JOINT_POSITION_GAINS_TYPE
+        ):
+            raise ValueError(
+                "Partial action features currently require a "
+                "JointPositionGainsCommand controller"
+            )
+
+        joint_count = len(self.config.joint_names)
+        for value, name in (
+            (self.config.joint_kp, "joint_kp"),
+            (self.config.joint_kd, "joint_kd"),
+            (self.config.joint_feedforward, "joint_feedforward"),
+        ):
+            expanded = self._expand_joint_parameter(value, joint_count, name)
+            if not np.all(np.isfinite(expanded)):
+                raise ValueError(f"{name} must contain only finite values")
+
+        for camera_name, camera_config in self.config.cameras.items():
+            if camera_config.width is None or camera_config.height is None:
+                raise ValueError(
+                    f"Camera '{camera_name}' requires width and height so the "
+                    "dataset schema can be created before connection"
+                )
 
     def _build_joint_topic_mapping(self):
         """Build mapping from joint names to trajectory topics."""
@@ -140,7 +217,9 @@ class ROS2Zenoh(Robot):
             joint_positions = {}
             if hasattr(msg, 'name') and hasattr(msg, 'position'):
                 for name, position in zip(msg.name, msg.position):
-                    joint_positions[name] = float(position)
+                    position = float(position)
+                    if math.isfinite(position):
+                        joint_positions[name] = position
 
             # Store the latest state
             with self._state_lock:
@@ -151,13 +230,20 @@ class ROS2Zenoh(Robot):
     @property
     def _motors_ft(self) -> Dict[str, type]:
         """Motor/joint features."""
-        return {f"{joint_name}.pos": float for joint_name in self.config.joint_names}
+        return {
+            f"{joint_name}.pos": float
+            for joint_name in self._observation_joint_names
+        }
 
     @property
     def _cameras_ft(self) -> Dict[str, tuple]:
         """Camera features."""
         return {
-            cam_key: (self.config.cameras[cam_key].height, self.config.cameras[cam_key].width, 3)
+            cam_key: (
+                self.config.cameras[cam_key].height,
+                self.config.cameras[cam_key].width,
+                3,
+            )
             for cam_key in self.cameras
         }
 
@@ -166,8 +252,8 @@ class ROS2Zenoh(Robot):
         """
         Define the observation features structure.
 
-        Returns a dictionary with joint position features and camera features:
-        {joint_name.pos: float for each joint in joint_names, camera_name: (height, width, 3) for each camera}
+        Includes ``joint_name.pos`` for each configured joint and an
+        ``(height, width, 3)`` tuple for each camera.
         """
         return {**self._motors_ft, **self._cameras_ft}
 
@@ -179,12 +265,19 @@ class ROS2Zenoh(Robot):
         Returns a dictionary with joint position features in the format:
         {joint_name.pos: float for each joint in joint_names}
         """
-        return {f"{joint_name}.pos": float for joint_name in self.config.joint_names}
+        return {
+            f"{joint_name}.pos": float
+            for joint_name in self._action_joint_names
+        }
 
     @property
     def is_connected(self) -> bool:
         """Check if the robot is connected."""
-        cameras_connected = all(cam.is_connected for cam in self.cameras.values()) if self.cameras else True
+        cameras_connected = (
+            all(cam.is_connected for cam in self.cameras.values())
+            if self.cameras
+            else True
+        )
         return self._connected and cameras_connected
 
     @property
@@ -247,9 +340,6 @@ class ROS2Zenoh(Robot):
 
     def disconnect(self) -> None:
         """Disconnect from the ROS2 robot and cleanup resources."""
-        if not self._connected:
-            return
-
         try:
             # Disconnect cameras
             for cam_key, cam in self.cameras.items():
@@ -310,8 +400,8 @@ class ROS2Zenoh(Robot):
         if not self._connected:
             raise ConnectionError(f"{self} is not connected.")
 
-        # Wait a bit for the first joint state to arrive (topic discovery)
-        max_wait_time = 2.0  # seconds
+        # Wait for the first joint state to arrive (topic discovery).
+        max_wait_time = self.config.joint_state_timeout_s
         wait_interval = 0.1  # seconds
         waited = 0.0
 
@@ -323,36 +413,55 @@ class ROS2Zenoh(Robot):
             waited += wait_interval
 
         with self._state_lock:
-            if self._latest_joint_state is None:
-                raise RuntimeError(
-                    f"No joint state received after {max_wait_time}s. "
-                    f"Make sure the joint_states topic ({self.config.joint_states_topic}) is publishing."
+            latest_joint_state = (
+                self._latest_joint_state.copy()
+                if self._latest_joint_state is not None
+                else None
+            )
+
+        if latest_joint_state is None:
+            raise RuntimeError(
+                f"No joint state received after {max_wait_time}s. "
+                f"Make sure the joint_states topic "
+                f"({self.config.joint_states_topic}) is publishing."
+            )
+
+        missing_joints = [
+            joint_name
+            for joint_name in self._observation_joint_names
+            if joint_name not in latest_joint_state
+        ]
+        if missing_joints and self.config.require_all_joints:
+            raise RuntimeError(
+                f"Joint state from {self.config.joint_states_topic} is missing "
+                f"configured joints: {missing_joints}"
+            )
+
+        observation = {}
+        for joint_name in self._observation_joint_names:
+            if joint_name in latest_joint_state:
+                observation[f"{joint_name}.pos"] = latest_joint_state[joint_name]
+            else:
+                logger.warning(
+                    "Joint '%s' not found in joint state; using 0.0",
+                    joint_name,
                 )
+                observation[f"{joint_name}.pos"] = 0.0
 
-            # Extract positions for configured joint names
-            observation = {}
-            for joint_name in self.config.joint_names:
-                if joint_name in self._latest_joint_state:
-                    observation[f"{joint_name}.pos"] = self._latest_joint_state[joint_name]
-                else:
-                    logger.warning(
-                        f"Joint '{joint_name}' not found in joint state. "
-                        f"Available joints: {list(self._latest_joint_state.keys())}"
-                    )
-                    # Use 0.0 as default if joint not found
-                    observation[f"{joint_name}.pos"] = 0.0
-
-            # Capture images from cameras
-            for cam_key, cam in self.cameras.items():
-                try:
-                    observation[cam_key] = cam.async_read()
-                except Exception as e:
-                    logger.warning(f"Failed to read from camera '{cam_key}': {e}")
-                    # Use zero array as fallback
-                    if cam_key in self.config.cameras:
-                        cfg = self.config.cameras[cam_key]
-                        if cfg.height and cfg.width:
-                            observation[cam_key] = np.zeros((cfg.height, cfg.width, 3), dtype=np.uint8)
+        # Camera reads may block, so do not hold the joint-state callback lock.
+        for cam_key, cam in self.cameras.items():
+            try:
+                observation[cam_key] = cam.async_read()
+            except Exception as e:
+                if self.config.raise_on_camera_error:
+                    raise RuntimeError(
+                        f"Failed to read required camera '{cam_key}'"
+                    ) from e
+                logger.warning(f"Failed to read from camera '{cam_key}': {e}")
+                cfg = self.config.cameras[cam_key]
+                observation[cam_key] = np.zeros(
+                    (cfg.height, cfg.width, 3), dtype=np.uint8
+                )
 
         return observation
 
@@ -409,12 +518,12 @@ class ROS2Zenoh(Robot):
                     position = float(action[key])
                 else:
                     position = 0.0
-                
+
                 topic = self._joint_to_topic.get(joint_name)
                 if topic is None:
                     logger.warning(f"Joint '{joint_name}' not in topic mapping, skipping")
                     continue
-                
+
                 if topic not in joints_by_topic:
                     joints_by_topic[topic] = []
                 joints_by_topic[topic].append((joint_name, position))
@@ -424,7 +533,7 @@ class ROS2Zenoh(Robot):
                 if topic not in self._joint_trajectory_publishers:
                     logger.error(f"No publisher for topic '{topic}', skipping")
                     continue
-                
+
                 # Extract joint names and positions for this topic
                 joint_names_for_topic = [name for name, _ in joint_data]
                 joint_positions_for_topic = [pos for _, pos in joint_data]
@@ -483,6 +592,8 @@ class ROS2Zenoh(Robot):
                 ],
                 dtype=np.float64,
             )
+            if not np.all(np.isfinite(positions)):
+                raise ValueError("Action positions must contain only finite values")
             feedforward = self._expand_joint_parameter(
                 self.config.joint_feedforward, joint_count, "joint_feedforward"
             )

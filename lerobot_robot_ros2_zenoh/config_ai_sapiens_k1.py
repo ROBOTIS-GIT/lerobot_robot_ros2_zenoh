@@ -2,8 +2,10 @@
 
 from dataclasses import dataclass, field
 
+from lerobot.cameras import CameraConfig
 from lerobot.robots import RobotConfig
 
+from .config_ros2_camera import ROS2CameraConfig
 from .config_ros2_zenoh import ROS2ZenohConfig
 
 
@@ -34,6 +36,19 @@ AI_SAPIENS_K1_DEFAULT_JOINT_NAMES = [
     "right_ankle_pitch_joint",
     "right_ankle_roll_joint",
     "waist_yaw_joint",
+    "left_shoulder_pitch_joint",
+    "left_shoulder_roll_joint",
+    "left_shoulder_yaw_joint",
+    "left_elbow_joint",
+    "left_wrist_roll_joint",
+    "right_shoulder_pitch_joint",
+    "right_shoulder_roll_joint",
+    "right_shoulder_yaw_joint",
+    "right_elbow_joint",
+    "right_wrist_roll_joint",
+]
+
+AI_SAPIENS_K1_UPPER_BODY_JOINT_NAMES = [
     "left_shoulder_pitch_joint",
     "left_shoulder_roll_joint",
     "left_shoulder_yaw_joint",
@@ -101,10 +116,23 @@ AI_SAPIENS_K1_DEFAULT_KD = [
 ]
 
 
+def _ai_sapiens_k1_default_cameras() -> dict[str, CameraConfig]:
+    """Return the default K1-mounted RealSense color camera."""
+    return {
+        "k1_camera": ROS2CameraConfig(
+            topic="/camera/camera/color/image_raw",
+            fps=30,
+            width=640,
+            height=480,
+            warmup_s=5.0,
+        )
+    }
+
+
 @RobotConfig.register_subclass("ai_sapiens_k1")
 @dataclass
 class AISapiensK1Config(ROS2ZenohConfig):
-    """Direct 23-DoF K1 state and position-gains command configuration.
+    """K1 features and direct 23-DoF position-gains command configuration.
 
     Commands are published in the controller joint order. This directly drives
     the K1 joint-group position controller and therefore bypasses the
@@ -124,6 +152,32 @@ class AISapiensK1Config(ROS2ZenohConfig):
     joint_feedforward: float = 0.0
     hold_uncommanded_joints: bool = True
     partial_action_timeout_s: float = 2.0
+    joint_state_timeout_s: float = 5.0
+    require_all_joints: bool = True
+    raise_on_camera_error: bool = True
+    feature_joint_scope: str = "all"
     joint_names: list[str] = field(
         default_factory=lambda: AI_SAPIENS_K1_DEFAULT_JOINT_NAMES.copy()
     )
+    cameras: dict[str, CameraConfig] = field(
+        default_factory=_ai_sapiens_k1_default_cameras
+    )
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        scope = self.feature_joint_scope.strip().lower().replace("-", "_")
+        if scope not in {"all", "upper_body"}:
+            raise ValueError(
+                "feature_joint_scope must be 'all' or 'upper_body', "
+                f"got {self.feature_joint_scope!r}"
+            )
+        self.feature_joint_scope = scope
+        if scope == "upper_body":
+            if self.observation_joint_names is None:
+                self.observation_joint_names = (
+                    AI_SAPIENS_K1_UPPER_BODY_JOINT_NAMES.copy()
+                )
+            if self.action_joint_names is None:
+                self.action_joint_names = (
+                    AI_SAPIENS_K1_UPPER_BODY_JOINT_NAMES.copy()
+                )

@@ -5,18 +5,17 @@ This camera subscribes to ROS2 image topics (both compressed and raw) via Zenoh.
 """
 import logging
 import threading
-import time
 from typing import Any
 
 import cv2
 import numpy as np
 from numpy.typing import NDArray
 
-from zenoh_ros2_sdk import ROS2Subscriber, load_message_type, get_message_class
+from zenoh_ros2_sdk import ROS2Subscriber, load_message_type
 
 from lerobot.cameras.camera import Camera
 from lerobot.cameras.configs import ColorMode
-from lerobot.errors import DeviceNotConnectedError
+from lerobot.errors import DeviceAlreadyConnectedError, DeviceNotConnectedError
 from lerobot.cameras.utils import get_cv2_rotation
 
 from .config_ros2_camera import ROS2CameraConfig
@@ -65,7 +64,7 @@ class ROS2Camera(Camera):
         self.config = config
 
         # Determine message type based on topic name
-        self.is_compressed = "/compressed" in config.topic
+        self.is_compressed = config.topic.rstrip("/").endswith("/compressed")
         self.msg_type = (
             "sensor_msgs/msg/CompressedImage" if self.is_compressed else "sensor_msgs/msg/Image"
         )
@@ -77,6 +76,7 @@ class ROS2Camera(Camera):
         self._latest_frame: NDArray[Any] | None = None
         self._new_frame_event = threading.Event()
         self._frame_received = False
+        self._last_frame_error: str | None = None
 
         # Image processing settings
         self.color_mode = config.color_mode
@@ -109,8 +109,7 @@ class ROS2Camera(Camera):
             warmup: If True, waits for at least one frame before returning.
         """
         if self.is_connected:
-            logger.warning(f"{self} is already connected.")
-            return
+            raise DeviceAlreadyConnectedError(f"{self} is already connected.")
 
         # Load required message types
         if not load_message_type(self.msg_type):
@@ -122,6 +121,10 @@ class ROS2Camera(Camera):
                 raise RuntimeError("Failed to load std_msgs/msg/Header message type")
 
         try:
+            self._new_frame_event.clear()
+            self._frame_received = False
+            self._last_frame_error = None
+
             # Create subscriber
             self._subscriber = ROS2Subscriber(
                 topic=self.config.topic,
@@ -133,19 +136,16 @@ class ROS2Camera(Camera):
             logger.info(f"{self} connected to topic {self.config.topic}")
 
             # Wait for first frame if warmup is enabled
-            if warmup:
-                start_time = time.time()
-                timeout = self.config.warmup_s
-                while time.time() - start_time < timeout:
-                    if self._frame_received:
-                        break
-                    time.sleep(0.1)
-
-                if not self._frame_received:
-                    logger.warning(
-                        f"{self} did not receive a frame during warmup period of {timeout}s. "
-                        "Camera may not be publishing yet."
-                    )
+            if warmup and not self._new_frame_event.wait(self.config.warmup_s):
+                detail = (
+                    f" Last frame error: {self._last_frame_error}"
+                    if self._last_frame_error
+                    else ""
+                )
+                raise TimeoutError(
+                    f"{self} did not receive a valid frame within "
+                    f"{self.config.warmup_s:.1f}s.{detail}"
+                )
 
         except Exception as e:
             logger.error(f"Failed to connect {self}: {e}", exc_info=True)
@@ -154,9 +154,6 @@ class ROS2Camera(Camera):
 
     def disconnect(self) -> None:
         """Disconnect from the ROS2 topic and cleanup resources."""
-        if not self._connected:
-            return
-
         try:
             if self._subscriber is not None:
                 self._subscriber.close()
@@ -165,6 +162,8 @@ class ROS2Camera(Camera):
             with self._frame_lock:
                 self._latest_frame = None
                 self._frame_received = False
+                self._last_frame_error = None
+                self._new_frame_event.clear()
 
             self._connected = False
             logger.info(f"{self} disconnected")
@@ -190,8 +189,7 @@ class ROS2Camera(Camera):
                     img_array = np.frombuffer(msg.data, np.uint8)
                     frame = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
                 else:
-                    logger.error(f"{self} CompressedImage message missing 'data' field")
-                    return
+                    raise ValueError("CompressedImage message is missing data")
             else:
                 # Handle raw image
                 if hasattr(msg, "data") and hasattr(msg, "encoding"):
@@ -201,46 +199,41 @@ class ROS2Camera(Camera):
 
                     # Get dimensions from message (required for raw images)
                     if not (hasattr(msg, "height") and hasattr(msg, "width")):
-                        logger.error(f"{self} Image message missing height/width fields")
-                        return
-                    
+                        raise ValueError("Image message is missing height or width")
+
                     msg_height = msg.height
                     msg_width = msg.width
-                    
+
                     if msg_height <= 0 or msg_width <= 0:
-                        logger.error(f"{self} Invalid image dimensions: {msg_width}x{msg_height}")
-                        return
+                        raise ValueError(
+                            f"Invalid image dimensions: {msg_width}x{msg_height}"
+                        )
 
                     # Handle different encodings
                     if encoding == "rgb8":
-                        frame = img_array.reshape((msg_height, msg_width, 3))
+                        frame = self._reshape_raw_image(
+                            img_array, msg_height, msg_width, 3, msg
+                        )
                         frame = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
                     elif encoding == "bgr8":
-                        frame = img_array.reshape((msg_height, msg_width, 3))
+                        frame = self._reshape_raw_image(
+                            img_array, msg_height, msg_width, 3, msg
+                        )
                     elif encoding in ["mono8", "8UC1"]:
-                        frame = img_array.reshape((msg_height, msg_width))
+                        frame = self._reshape_raw_image(
+                            img_array, msg_height, msg_width, 1, msg
+                        )
                         frame = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
                     else:
-                        logger.warning(
-                            f"{self} Unsupported encoding '{encoding}'. "
-                            "Trying to decode as JPEG/PNG."
+                        raise ValueError(
+                            f"Unsupported raw image encoding '{encoding}'. "
+                            "Expected rgb8, bgr8, mono8, or 8UC1."
                         )
-                        # Try to decode as compressed image
-                        frame = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
-                        if frame is None:
-                            logger.error(f"{self} Failed to decode image with encoding '{encoding}'")
-                            return
-
-                    # Update dimensions from message
-                    self.height = msg_height
-                    self.width = msg_width
                 else:
-                    logger.error(f"{self} Image message missing required fields")
-                    return
+                    raise ValueError("Image message is missing data or encoding")
 
             if frame is None:
-                logger.warning(f"{self} Failed to decode image")
-                return
+                raise ValueError("Failed to decode image")
 
             # Apply rotation if needed
             if self.rotation is not None:
@@ -252,14 +245,66 @@ class ROS2Camera(Camera):
                 if len(frame.shape) == 3 and frame.shape[2] == 3:
                     frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
 
+            self._validate_frame_shape(frame)
+
             # Store the latest frame
             with self._frame_lock:
                 self._latest_frame = frame
                 self._frame_received = True
+                self._last_frame_error = None
                 self._new_frame_event.set()
 
         except Exception as e:
+            self._last_frame_error = str(e)
             logger.error(f"{self} Error processing image message: {e}", exc_info=True)
+
+    @staticmethod
+    def _reshape_raw_image(
+        data: NDArray[np.uint8],
+        height: int,
+        width: int,
+        channels: int,
+        msg: Any,
+    ) -> NDArray[np.uint8]:
+        """Reshape a ROS Image while respecting optional row padding."""
+        packed_row_bytes = width * channels
+        step = int(getattr(msg, "step", packed_row_bytes) or packed_row_bytes)
+        if step < packed_row_bytes:
+            raise ValueError(
+                f"Image step {step} is smaller than packed row size "
+                f"{packed_row_bytes}"
+            )
+        required_bytes = height * step
+        if data.size < required_bytes:
+            raise ValueError(
+                f"Image data has {data.size} bytes, expected at least "
+                f"{required_bytes}"
+            )
+        rows = data[:required_bytes].reshape(height, step)
+        packed = rows[:, :packed_row_bytes]
+        if channels == 1:
+            return packed.reshape(height, width)
+        return packed.reshape(height, width, channels)
+
+    def _validate_frame_shape(self, frame: NDArray[Any]) -> None:
+        if frame.dtype != np.uint8:
+            raise ValueError(f"Expected uint8 image, got {frame.dtype}")
+        if frame.ndim != 3 or frame.shape[2] != 3:
+            raise ValueError(f"Expected a 3-channel image, got shape {frame.shape}")
+
+        actual_height, actual_width = frame.shape[:2]
+        if self.config.height is not None and actual_height != self.config.height:
+            raise ValueError(
+                f"Frame height {actual_height} does not match configured "
+                f"height {self.config.height}"
+            )
+        if self.config.width is not None and actual_width != self.config.width:
+            raise ValueError(
+                f"Frame width {actual_width} does not match configured "
+                f"width {self.config.width}"
+            )
+        self.height = actual_height
+        self.width = actual_width
 
     def read(self, color_mode: ColorMode | None = None) -> NDArray[Any]:
         """
@@ -279,7 +324,7 @@ class ROS2Camera(Camera):
             raise DeviceNotConnectedError(f"{self} is not connected.")
 
         # Wait for a new frame with timeout
-        timeout = 2.0  # seconds
+        timeout = self.config.frame_timeout_ms / 1000.0
         if not self._new_frame_event.wait(timeout):
             raise TimeoutError(f"{self} timeout waiting for frame after {timeout}s")
 
@@ -299,7 +344,7 @@ class ROS2Camera(Camera):
 
         return frame
 
-    def async_read(self, timeout_ms: float = 2000.0) -> NDArray[Any]:
+    def async_read(self, timeout_ms: float | None = None) -> NDArray[Any]:
         """
         Asynchronously read a single frame from the camera.
 
@@ -317,6 +362,8 @@ class ROS2Camera(Camera):
             raise DeviceNotConnectedError(f"{self} is not connected.")
 
         # Wait for a new frame with timeout
+        if timeout_ms is None:
+            timeout_ms = self.config.frame_timeout_ms
         timeout_s = timeout_ms / 1000.0
         if not self._new_frame_event.wait(timeout_s):
             raise TimeoutError(f"{self} timeout waiting for frame after {timeout_ms}ms")

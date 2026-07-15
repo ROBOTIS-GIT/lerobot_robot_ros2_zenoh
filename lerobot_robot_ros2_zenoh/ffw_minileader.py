@@ -15,10 +15,13 @@ from .config_ffw_minileader import FFWMiniLeaderConfig
 
 logger = logging.getLogger(__name__)
 _K1_ELBOW_JOINTS = frozenset({"left_elbow_joint", "right_elbow_joint"})
+_K1_REVERSED_JOINTS = frozenset(
+    {"left_wrist_roll_joint", "right_wrist_roll_joint"}
+)
 
 
 class FFWMiniLeader(Teleoperator):
-    """Map A3 leader positions to K1, including the configured elbow offset."""
+    """Map A3 positions to K1 with elbow offsets and reversed wrist rolls."""
 
     config_class = FFWMiniLeaderConfig
     name = "ffw_minileader"
@@ -125,15 +128,15 @@ class FFWMiniLeader(Teleoperator):
         positions, _ = self.get_leader_snapshot()
 
         elbow_offset_rad = math.radians(self.config.elbow_offset_deg)
-        return {
-            f"{target_joint}.pos": positions[source_joint]
-            + (
-                elbow_offset_rad
-                if target_joint in _K1_ELBOW_JOINTS
-                else 0.0
-            )
-            for source_joint, target_joint in self.config.joint_mapping.items()
-        }
+        action = {}
+        for source_joint, target_joint in self.config.joint_mapping.items():
+            target_position = positions[source_joint]
+            if target_joint in _K1_REVERSED_JOINTS:
+                target_position = -target_position
+            if target_joint in _K1_ELBOW_JOINTS:
+                target_position += elbow_offset_rad
+            action[f"{target_joint}.pos"] = target_position
+        return action
 
     def get_leader_snapshot(
         self,

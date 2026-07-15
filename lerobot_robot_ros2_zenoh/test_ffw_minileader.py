@@ -83,8 +83,9 @@ def main() -> None:
     try:
         leader.connect()
         print(
-            "Connected. Non-elbow K1 targets equal the mapped raw A3 positions; "
-            f"both elbows add {args.elbow_offset_deg:.1f} degrees. "
+            "Connected. K1 wrist-roll targets negate the mapped raw A3 "
+            "positions; other non-elbow targets use the raw positions. "
+            f"Both elbows add {args.elbow_offset_deg:.1f} degrees. "
             "No ROS 2 commands will be published."
         )
 

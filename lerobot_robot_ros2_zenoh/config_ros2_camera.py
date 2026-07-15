@@ -40,17 +40,28 @@ class ROS2CameraConfig(CameraConfig):
         height: Expected frame height in pixels (optional, will be detected from messages)
         color_mode: Color mode for image output (RGB or BGR). Defaults to RGB.
         rotation: Image rotation setting (0°, 90°, 180°, or 270°). Defaults to no rotation.
-        warmup_s: Time reading frames before returning from connect (in seconds)
+        warmup_s: Maximum time to wait for the first frame during connection.
+        frame_timeout_ms: Maximum time to wait for each subsequent frame.
     """
 
     topic: str
     color_mode: ColorMode = ColorMode.RGB
     rotation: Cv2Rotation = Cv2Rotation.NO_ROTATION
-    warmup_s: int = 1
+    warmup_s: float = 2.0
+    frame_timeout_ms: float = 2000.0
 
     def __post_init__(self) -> None:
         if not self.topic:
             raise ValueError("`topic` must be provided and cannot be empty.")
+
+        for name in ("fps", "width", "height"):
+            value = getattr(self, name)
+            if value is not None and value <= 0:
+                raise ValueError(f"`{name}` must be positive when provided.")
+        if self.warmup_s <= 0.0:
+            raise ValueError("`warmup_s` must be positive.")
+        if self.frame_timeout_ms <= 0.0:
+            raise ValueError("`frame_timeout_ms` must be positive.")
 
         if self.color_mode not in (ColorMode.RGB, ColorMode.BGR):
             raise ValueError(
@@ -64,8 +75,14 @@ class ROS2CameraConfig(CameraConfig):
             Cv2Rotation.ROTATE_180,
             Cv2Rotation.ROTATE_270,
         ):
+            allowed_rotations = (
+                Cv2Rotation.NO_ROTATION,
+                Cv2Rotation.ROTATE_90,
+                Cv2Rotation.ROTATE_180,
+                Cv2Rotation.ROTATE_270,
+            )
             raise ValueError(
                 f"`rotation` is expected to be in "
-                f"{(Cv2Rotation.NO_ROTATION, Cv2Rotation.ROTATE_90, Cv2Rotation.ROTATE_180, Cv2Rotation.ROTATE_270)}, "
+                f"{allowed_rotations}, "
                 f"but {self.rotation} is provided."
             )

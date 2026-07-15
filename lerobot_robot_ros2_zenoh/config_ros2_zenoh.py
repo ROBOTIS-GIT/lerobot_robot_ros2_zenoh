@@ -33,7 +33,17 @@ class ROS2ZenohConfig(RobotConfig):
             the latest joint state instead of rejecting a partial action.
         partial_action_timeout_s: Maximum wait for joint feedback needed to
             complete a partial position-gains action.
-        joint_names: List of joint names in the order expected by the robot
+        joint_state_timeout_s: Maximum wait for the first joint-state sample.
+        require_all_joints: Reject observations that omit configured joints
+            instead of silently filling them with zero.
+        raise_on_camera_error: Stop collection when a configured camera cannot
+            provide a frame instead of silently inserting a black image.
+        joint_names: Full list of joint names in the order expected by the
+            robot controller.
+        observation_joint_names: Optional subset and order stored in
+            ``observation.state``. ``None`` uses all ``joint_names``.
+        action_joint_names: Optional subset and order stored in ``action`` and
+            produced by a policy. ``None`` uses all ``joint_names``.
         cameras: Dictionary of camera configurations keyed by camera name
     """
     joint_states_topic: str = "/joint_states"
@@ -46,5 +56,10 @@ class ROS2ZenohConfig(RobotConfig):
     joint_feedforward: Union[float, List[float]] = 0.0
     hold_uncommanded_joints: bool = False
     partial_action_timeout_s: float = 2.0
+    joint_state_timeout_s: float = 2.0
+    require_all_joints: bool = False
+    raise_on_camera_error: bool = False
     joint_names: List[str] = field(default_factory=list)
+    observation_joint_names: Optional[List[str]] = None
+    action_joint_names: Optional[List[str]] = None
     cameras: dict[str, CameraConfig] = field(default_factory=dict)

@@ -14,8 +14,19 @@ _LAZY_EXPORTS = {
     "ROS2Camera": (".camera_ros2", "ROS2Camera"),
     "FFWBG2FollowerAIConfig": (".config_ffw_bg2", "FFWBG2FollowerAIConfig"),
     "AISapiensK1Config": (".config_ai_sapiens_k1", "AISapiensK1Config"),
-    "FFWMiniLeaderConfig": (".config_ffw_minileader", "FFWMiniLeaderConfig"),
-    "FFWMiniLeader": (".ffw_minileader", "FFWMiniLeader"),
+    "A2JointStatesTeleopConfig": (
+        ".a2_joint_states_teleop",
+        "A2JointStatesTeleopConfig",
+    ),
+    "A2JointStatesTeleop": (
+        ".a2_joint_states_teleop",
+        "A2JointStatesTeleop",
+    ),
+    "JointStatesTeleopConfig": (
+        ".joint_states_teleop",
+        "JointStatesTeleopConfig",
+    ),
+    "JointStatesTeleop": (".joint_states_teleop", "JointStatesTeleop"),
     "KeyboardJointTeleopConfig": (
         ".keyboard_joint_teleop",
         "KeyboardJointTeleopConfig",

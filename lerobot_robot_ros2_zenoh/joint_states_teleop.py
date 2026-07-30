@@ -1,32 +1,38 @@
-"""FFW A3 mini leader teleoperator using ROS 2 topics over Zenoh."""
+"""Generic ROS 2 JointState topic teleoperator for LeRobot."""
 
 import logging
 import math
 import threading
 import time
+from dataclasses import dataclass, field
 from typing import Any
 
 from lerobot.errors import DeviceAlreadyConnectedError, DeviceNotConnectedError
+from lerobot.teleoperators.config import TeleoperatorConfig
 from lerobot.teleoperators.teleoperator import Teleoperator
 from zenoh_ros2_sdk import ROS2Subscriber, load_message_type
 
-from .config_ffw_minileader import FFWMiniLeaderConfig
-
 
 logger = logging.getLogger(__name__)
-_K1_ELBOW_JOINTS = frozenset({"left_elbow_joint", "right_elbow_joint"})
-_K1_REVERSED_JOINTS = frozenset(
-    {"left_wrist_roll_joint", "right_wrist_roll_joint"}
-)
 
 
-class FFWMiniLeader(Teleoperator):
-    """Map A3 positions to K1 with elbow offsets and reversed wrist rolls."""
+@TeleoperatorConfig.register_subclass("joint_states")
+@dataclass
+class JointStatesTeleopConfig(TeleoperatorConfig):
+    """Select complete joint positions from a ROS 2 JointState topic."""
 
-    config_class = FFWMiniLeaderConfig
-    name = "ffw_minileader"
+    joint_states_topic: str = "/joint_states"
+    connect_timeout_s: float = 5.0
+    joint_names: list[str] = field(default_factory=list)
 
-    def __init__(self, config: FFWMiniLeaderConfig):
+
+class JointStatesTeleop(Teleoperator):
+    """Expose selected ROS 2 JointState positions as a LeRobot action."""
+
+    config_class = JointStatesTeleopConfig
+    name = "joint_states"
+
+    def __init__(self, config: JointStatesTeleopConfig):
         super().__init__(config)
         self.config = config
         self._subscriber: ROS2Subscriber | None = None
@@ -38,18 +44,20 @@ class FFWMiniLeader(Teleoperator):
         self._validate_config()
 
     def _validate_config(self) -> None:
+        if not self.config.joint_states_topic:
+            raise ValueError("joint_states_topic cannot be empty")
         if self.config.connect_timeout_s <= 0.0:
             raise ValueError("connect_timeout_s must be positive")
-        if not math.isfinite(self.config.elbow_offset_deg):
-            raise ValueError("elbow_offset_deg must be finite")
-        if not self.config.joint_mapping:
-            raise ValueError("joint_mapping cannot be empty")
+        if not self.config.joint_names:
+            raise ValueError("joint_names cannot be empty")
+        if len(set(self.config.joint_names)) != len(self.config.joint_names):
+            raise ValueError("joint_names cannot contain duplicates")
 
     @property
     def action_features(self) -> dict[str, type]:
         return {
-            f"{target_joint}.pos": float
-            for target_joint in self.config.joint_mapping.values()
+            f"{joint_name}.pos": float
+            for joint_name in self.config.joint_names
         }
 
     @property
@@ -67,21 +75,24 @@ class FFWMiniLeader(Teleoperator):
     def connect(self, calibrate: bool = True) -> None:
         if self.is_connected:
             raise DeviceAlreadyConnectedError(f"{self} is already connected")
-
         if not load_message_type("sensor_msgs/msg/JointState"):
             raise RuntimeError("Failed to load sensor_msgs/msg/JointState")
 
         self._first_sample.clear()
-        self._subscriber = ROS2Subscriber(
-            topic=self.config.joint_states_topic,
-            msg_type="sensor_msgs/msg/JointState",
-            callback=self._joint_state_callback,
-        )
+        try:
+            self._subscriber = ROS2Subscriber(
+                topic=self.config.joint_states_topic,
+                msg_type="sensor_msgs/msg/JointState",
+                callback=self._joint_state_callback,
+            )
+        except Exception:
+            self._close_subscriber()
+            raise
 
         if not self._first_sample.wait(timeout=self.config.connect_timeout_s):
             self._close_subscriber()
             raise RuntimeError(
-                "No complete FFW mini leader joint state received from "
+                "No complete joint-state action received from "
                 f"{self.config.joint_states_topic} within "
                 f"{self.config.connect_timeout_s:.1f}s"
             )
@@ -89,29 +100,30 @@ class FFWMiniLeader(Teleoperator):
         self._connected = True
         self.configure()
         logger.info(
-            "Connected FFW mini leader on %s",
+            "Connected JointStatesTeleop to %s",
             self.config.joint_states_topic,
         )
 
-    def _joint_state_callback(self, msg: Any) -> None:
+    def _joint_state_callback(self, message: Any) -> None:
         try:
             positions = {
                 name: float(position)
-                for name, position in zip(msg.name, msg.position)
+                for name, position in zip(message.name, message.position)
                 if math.isfinite(float(position))
             }
-            required = self.config.joint_mapping.keys()
-            if not all(joint in positions for joint in required):
+            if not all(
+                joint in positions for joint in self.config.joint_names
+            ):
                 return
-
             with self._state_lock:
                 self._latest_positions = {
-                    joint: positions[joint] for joint in required
+                    joint: positions[joint]
+                    for joint in self.config.joint_names
                 }
                 self._latest_sample_time = time.monotonic()
             self._first_sample.set()
         except Exception:
-            logger.exception("Failed to process FFW mini leader joint state")
+            logger.exception("Failed to process JointState teleoperator input")
 
     def calibrate(self) -> None:
         pass
@@ -120,39 +132,25 @@ class FFWMiniLeader(Teleoperator):
         pass
 
     def get_action(self) -> dict[str, float]:
-        if not self.is_connected:
-            raise DeviceNotConnectedError(
-                "FFWMiniLeader is not connected. Call connect() first."
-            )
+        positions, _ = self.get_joint_states_snapshot()
+        return {
+            f"{joint}.pos": positions[joint]
+            for joint in self.config.joint_names
+        }
 
-        positions, _ = self.get_leader_snapshot()
-
-        elbow_offset_rad = math.radians(self.config.elbow_offset_deg)
-        action = {}
-        for source_joint, target_joint in self.config.joint_mapping.items():
-            target_position = positions[source_joint]
-            if target_joint in _K1_REVERSED_JOINTS:
-                target_position = -target_position
-            if target_joint in _K1_ELBOW_JOINTS:
-                target_position += elbow_offset_rad
-            action[f"{target_joint}.pos"] = target_position
-        return action
-
-    def get_leader_snapshot(
+    def get_joint_states_snapshot(
         self,
     ) -> tuple[dict[str, float], float]:
-        """Return raw positions and sample age."""
+        """Return the selected positions and latest message age."""
         if not self.is_connected:
             raise DeviceNotConnectedError(
-                "FFWMiniLeader is not connected. Call connect() first."
+                "JointStatesTeleop is not connected. Call connect() first."
             )
-
         with self._state_lock:
             positions = self._latest_positions.copy()
             sample_time = self._latest_sample_time
-
         if sample_time is None:
-            raise RuntimeError("No FFW mini leader sample is available")
+            raise RuntimeError("No complete JointState sample is available")
         return positions, time.monotonic() - sample_time
 
     def send_feedback(self, feedback: dict[str, Any]) -> None:
@@ -161,7 +159,7 @@ class FFWMiniLeader(Teleoperator):
     def disconnect(self) -> None:
         self._close_subscriber()
         self._connected = False
-        logger.info("Disconnected FFW mini leader")
+        logger.info("Disconnected JointStatesTeleop")
 
     def _close_subscriber(self) -> None:
         if self._subscriber is not None:

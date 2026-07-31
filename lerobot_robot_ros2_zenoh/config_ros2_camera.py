@@ -45,6 +45,9 @@ class ROS2CameraConfig(CameraConfig):
     """
 
     topic: str
+    domain_id: int = 30
+    router_ip: str = "127.0.0.1"
+    router_port: int = 7447
     color_mode: ColorMode = ColorMode.RGB
     rotation: Cv2Rotation = Cv2Rotation.NO_ROTATION
     warmup_s: float = 2.0
@@ -62,6 +65,12 @@ class ROS2CameraConfig(CameraConfig):
             raise ValueError("`warmup_s` must be positive.")
         if self.frame_timeout_ms <= 0.0:
             raise ValueError("`frame_timeout_ms` must be positive.")
+        if not 0 <= self.domain_id <= 232:
+            raise ValueError("`domain_id` must be in [0, 232].")
+        if not self.router_ip:
+            raise ValueError("`router_ip` cannot be empty.")
+        if not 0 < self.router_port <= 65535:
+            raise ValueError("`router_port` must be in [1, 65535].")
 
         if self.color_mode not in (ColorMode.RGB, ColorMode.BGR):
             raise ValueError(

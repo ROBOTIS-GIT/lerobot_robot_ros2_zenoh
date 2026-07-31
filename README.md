@@ -1,16 +1,20 @@
 # LeRobot Robot ROS2-Zenoh
 
-This package is a thin LeRobot plugin for using ROS 2 topics through
-`zenoh_ros2_sdk`. Its responsibilities are intentionally limited to:
+This package is a LeRobot plugin for using ROS 2-compatible topics through
+`zenoh_ros2_sdk` without requiring a ROS 2 installation. Its generic adapters
+remain limited to:
 
 - subscribing to robot `JointState` observations;
 - subscribing to camera image topics;
 - exposing observations and actions in LeRobot format;
-- publishing actions as standard ROS 2 `JointTrajectory` messages.
+- publishing joint actions as standard ROS 2 `JointTrajectory` messages;
+- publishing fixed-length vector actions as `Float32MultiArray` or
+  `Float64MultiArray` messages.
 
-Robot-specific mapping, triggers, slow start, gains, controller message
-construction, and safety state machines belong to ROS 2 robot/operator
-packages.
+The package also contains the explicit `ai_sapiens_k1_wbc` profile and its
+robot-side `lerobot-k1-wbc-server`. This K1-only server owns decoder inference,
+command construction, and the independent safety process. Generic robot types
+do not publish `JointImpedanceCommand`.
 
 ## Architecture
 
@@ -51,6 +55,66 @@ It selects configured joint names from any `sensor_msgs/msg/JointState` topic
 and returns them as `<joint>.pos` actions. `a2_joint_states_teleop.py` provides
 the A2/K1 topic and ten-joint preset used by the commands below.
 
+## K1 GR00T-WBC POSE and VLA boundary
+
+The existing `ai_sapiens_k1` type remains the 10-DOF A2/ACT interface. It is
+not the action space used by GR00T-WBC `POSE` mode.
+
+The K1 server exposes separate, explicitly selected PICO and VLA boundaries:
+
+```text
+PICO manager -> raw-SMPL LeRobot teleoperator
+  -> /lerobot/k1/smpl_reference  Float64MultiArray[789]
+                                      |
+                                      v
+                     SBC SMPL encoder -> 64D token --+
+                                                     |
+VLA policy -> /lerobot/k1/action Float32MultiArray[64]
+                                                     |
+                       selected source -> common K1 decoder
+                                      -> safety worker
+                                      -> JointImpedanceCommand
+```
+
+`K1_WBC_INPUT_SOURCE=smpl|vla` selects exactly one input when the server
+starts. The server never chooses whichever topic happened to arrive last.
+
+| Interface | Type | Purpose |
+|---|---|---|
+| `/lerobot/k1/smpl_reference` | `std_msgs/msg/Float64MultiArray[789]` | Timestamped raw PICO SMPL reference. |
+| `/lerobot/k1/action` | `std_msgs/msg/Float32MultiArray[64]` | Checkpoint-specific VLA latent input. |
+| `/lerobot/k1/status` | `std_msgs/msg/String` JSON | State, fault, freshness, ownership, and model step. |
+| `/lerobot/k1/enable` | `std_srvs/srv/SetBool` | Arm or request safe damping. |
+| `/lerobot/k1/reset_fault` | `std_srvs/srv/Trigger` | Clear a latch without arming. |
+| `/lerobot/k1/applied_action` | `std_msgs/msg/Float32MultiArray[64]` | Token accepted while ACTIVE. |
+
+The `ai_sapiens_k1_wbc` Robot type uses:
+
+- observation: 23 K1 joint positions followed by 23 joint velocities;
+- camera: K1 RGB camera;
+- action: 789 named raw-SMPL reference scalars;
+- action transport: `/lerobot/k1/smpl_reference`;
+- server status: `/lerobot/k1/status`;
+- ROS domain: explicit `domain_id=30`;
+- router address: explicit `router_ip` and `router_port`;
+- expected decoder checkpoint: `expected_model_step=110000`.
+
+The Robot client rejects stale status, source mismatch, and checkpoint
+mismatch before publishing. The SBC server owns the SMPL tokenizer, encoder,
+common decoder, proprioception history, action ramp, bounds, timeout, and
+final-command safety.
+
+The raw reference contains a protocol version, wall-clock source timestamp,
+sequence, POSE/tracking flags, 10x24x3 SMPL joints, 10 root quaternions, and
+10x2 wrist-roll values. The SBC combines it with its local K1 IMU before
+encoding. The laptop and SBC clocks must be synchronized with chrony or NTP.
+The resulting 64D latent remains checkpoint-specific.
+
+For a VLA client that already produces the matching checkpoint's 64D latent,
+use the separate `ai_sapiens_k1_wbc_latent` Robot profile and start the server
+with `K1_WBC_INPUT_SOURCE=vla`. This keeps the raw-SMPL and latent dataset
+schemas explicit instead of changing one Robot type at runtime.
+
 ## Installation
 
 Use the local LeRobot and `zenoh_ros2_sdk` source trees:
@@ -59,24 +123,28 @@ Use the local LeRobot and `zenoh_ros2_sdk` source trees:
 conda activate lerobot-zenoh
 pip install -e /home/eunsung/Downloads/physical_ai_tools/lerobot
 pip install -e /home/eunsung/Downloads/zenoh_ros2_sdk
-pip install -e /home/eunsung/Downloads/lerobot_robot_ros2_zenoh
+pip install -e '/home/eunsung/Downloads/lerobot_robot_ros2_zenoh[pico,server]'
 ```
 
 The LeRobot CLI entry points come from LeRobot itself. This plugin only adds
-its robot, teleoperator, camera, and diagnostic types. The local LeRobot source
-tree must also contain the generic factory hooks for `ros2_zenoh`,
-`joint_states`, and `a2_joint_states`; reinstalling an unmodified upstream
-LeRobot tree will remove those hooks.
+its robot, teleoperator, camera, and diagnostic types. Current LeRobot releases
+discover installed third-party packages with the `lerobot_robot_` prefix, so
+the upstream LeRobot source does not need factory patches. The package also
+supports explicit `--robot.discover_packages_path=lerobot_robot_ros2_zenoh`
+and `--teleop.discover_packages_path=lerobot_robot_ros2_zenoh` arguments.
 
-The LeRobot `0.2.0` source tree used in this workspace does not install a
-`lerobot-teleoperate` console command. Use `python -m lerobot.teleoperate` and
-`python -m lerobot.record` as shown below.
+Use the `lerobot-teleoperate` and `lerobot-record` commands with a current
+LeRobot release. A legacy LeRobot 0.2 workspace may still require
+`python -m lerobot.teleoperate`, `python -m lerobot.record`, and its existing
+local factory hooks.
 
-Zenoh router settings are read by `zenoh_ros2_sdk` from the environment. Router
-IP, port, and ROS domain ID are not plugin configuration fields:
+Pass the Zenoh router and ROS domain explicitly. `zenoh_ros2_sdk` defaults to
+domain 0 and localhost if these fields are omitted:
 
 ```bash
-export ZENOH_CONFIG_OVERRIDE='transport/shared_memory/enabled=true;mode="client";connect/endpoints=["tcp/192.168.60.162:7447"]'
+--robot.domain_id=30 \
+--robot.router_ip=192.168.60.162 \
+--robot.router_port=7447
 ```
 
 ## Generic robot configuration
@@ -101,13 +169,96 @@ Configuration fields:
 - `require_all_joints`: fail rather than substitute `0.0` for missing joints;
 - `joint_names`: complete generic robot joint list;
 - `observation_joint_names`: optional observation subset/order;
+- `observation_joint_fields`: any ordered subset of `pos`, `vel`, and
+  `effort`;
 - `action_joint_names`: optional action subset/order;
+- `action_transport`: `joint_trajectory`, `float32_multi_array`, or
+  `float64_multi_array`;
+- `publish_actions`: validate and return actions without publishing when
+  `false`;
+- `float32_multi_array_topic`: output topic for a vector action;
+- `float64_multi_array_topic`: output topic for a float64 vector action;
+- `vector_action_names`: ordered scalar feature names for a vector action;
 - `cameras`: optional LeRobot or ROS 2 camera configurations;
 - `raise_on_camera_error`: fail rather than substitute a black frame.
 
 Every configured action joint must be present in `send_action()`. The plugin
 rejects missing or non-finite values and publishes the accepted values without
 numeric transformation.
+
+For a vector action, every configured scalar must also be finite and present.
+The plugin publishes the values in `vector_action_names` order without
+normalization or clipping.
+
+## K1 WBC LeRobot profile
+
+Start one `rmw_zenohd` in the existing AI Sapiens ROS container:
+
+```bash
+ros2 run rmw_zenoh_cpp rmw_zenohd
+```
+
+Then start the standalone server on the SBC. The command below requires the
+matching decoder model and defaults to disabled hardware actuation:
+
+```bash
+K1_WBC_MODEL_DIR=/data/k1_wbc_models \
+K1_WBC_MODEL_STEP=110000 \
+K1_WBC_BACKEND=tensorrt \
+K1_WBC_INPUT_SOURCE=smpl \
+K1_WBC_ROUTER_IP=127.0.0.1 \
+K1_WBC_ACTUATION_ENABLED=0 \
+lerobot-k1-wbc-server
+```
+
+The Docker wrapper in `/data/ai_sapiens_groot_wbc` runs the same CLI.
+
+Start the official NVIDIA PICO manager next. The
+`pico_smpl` subscribes to the packed ZMQ stream and forwards only the
+timestamped raw reference. It does not load a model and does not subscribe to
+the K1 IMU:
+
+```bash
+lerobot-teleoperate \
+  --robot.type=ai_sapiens_k1_wbc \
+  --robot.id=k1_wbc \
+  --robot.domain_id=30 \
+  --robot.router_ip=<SBC_IP> \
+  --robot.router_port=7447 \
+  --robot.expected_model_step=110000 \
+  --robot.expected_input_source=smpl \
+  --teleop.type=pico_smpl \
+  --teleop.id=pico_k1 \
+  --teleop.endpoint=tcp://127.0.0.1:5556 \
+  --fps=50 \
+  --display_data=true
+```
+
+The Robot publishes actions by default. The teleoperator emits actions only
+while the PICO manager is in POSE with fresh tracking. OFF or stale input
+stops action output, causing the independent SBC timeout to latch safe
+damping. The Robot also rejects stale status, model-step mismatch, or a
+server that is not configured for the `smpl` source.
+
+Inspect or control the server without ROS 2 installed on the client:
+
+```bash
+lerobot-k1-server status --domain-id 30 --router-ip <SBC_IP>
+lerobot-k1-server enable --domain-id 30 --router-ip <SBC_IP>
+lerobot-k1-server disable --domain-id 30 --router-ip <SBC_IP>
+lerobot-k1-server reset --domain-id 30 --router-ip <SBC_IP>
+```
+
+The LeRobot dataset schema for this profile is:
+
+- `observation.state`: `float32[46]` in explicit
+  `[23 positions, 23 velocities]` order;
+- `observation.images.k1_camera`: RGB video, `480x640x3`;
+- `action`: `float64[789]`, the timestamped raw-SMPL reference.
+
+`/lerobot/k1/applied_action` is a diagnostic acknowledgement emitted only for
+64D tokens that reached the ACTIVE server state. This keeps both the operator
+reference and the exact encoded token available for dataset analysis.
 
 ## JointState teleoperators
 

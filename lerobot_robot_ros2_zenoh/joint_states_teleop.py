@@ -7,7 +7,13 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from lerobot.errors import DeviceAlreadyConnectedError, DeviceNotConnectedError
+try:
+    from lerobot.utils.errors import (
+        DeviceAlreadyConnectedError,
+        DeviceNotConnectedError,
+    )
+except ImportError:
+    from lerobot.errors import DeviceAlreadyConnectedError, DeviceNotConnectedError
 from lerobot.teleoperators.config import TeleoperatorConfig
 from lerobot.teleoperators.teleoperator import Teleoperator
 from zenoh_ros2_sdk import ROS2Subscriber, load_message_type

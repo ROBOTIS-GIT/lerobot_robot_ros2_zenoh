@@ -7,29 +7,82 @@ from lerobot_robot_ros2_zenoh.k1_wbc_safety import (
     K1_SAFE_DAMPING,
 )
 
-
 READY_POSE = (
-    -0.18, 0.0, 0.0, 0.36, -0.18, 0.0,
-    -0.18, 0.0, 0.0, 0.36, -0.18, 0.0,
+    -0.18,
     0.0,
-    0.2, 0.25, 0.0, 0.95, 0.15,
-    0.2, -0.25, 0.0, 0.95, -0.15,
+    0.0,
+    0.36,
+    -0.18,
+    0.0,
+    -0.18,
+    0.0,
+    0.0,
+    0.36,
+    -0.18,
+    0.0,
+    0.0,
+    0.2,
+    0.25,
+    0.0,
+    0.95,
+    0.15,
+    0.2,
+    -0.25,
+    0.0,
+    0.95,
+    -0.15,
 )
 
 KP = (
-    120.0, 120.0, 120.0, 200.0, 20.0, 20.0,
-    120.0, 120.0, 120.0, 200.0, 20.0, 20.0,
     120.0,
-    40.0, 40.0, 40.0, 40.0, 40.0,
-    40.0, 40.0, 40.0, 40.0, 40.0,
+    120.0,
+    120.0,
+    200.0,
+    20.0,
+    20.0,
+    120.0,
+    120.0,
+    120.0,
+    200.0,
+    20.0,
+    20.0,
+    120.0,
+    40.0,
+    40.0,
+    40.0,
+    40.0,
+    40.0,
+    40.0,
+    40.0,
+    40.0,
+    40.0,
+    40.0,
 )
 
 KD = (
-    3.0, 3.0, 3.0, 5.0, 2.0, 2.0,
-    3.0, 3.0, 3.0, 5.0, 2.0, 2.0,
     3.0,
-    2.0, 2.0, 2.0, 2.0, 2.0,
-    2.0, 2.0, 2.0, 2.0, 2.0,
+    3.0,
+    3.0,
+    5.0,
+    2.0,
+    2.0,
+    3.0,
+    3.0,
+    3.0,
+    5.0,
+    2.0,
+    2.0,
+    3.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
 )
 
 
@@ -60,9 +113,7 @@ def test_rejects_non_finite_value():
     validator = CommandValidator()
     positions = list(READY_POSE)
     positions[0] = math.nan
-    error = validator.validate_shape_and_values(
-        make_command(positions=positions)
-    )
+    error = validator.validate_shape_and_values(make_command(positions=positions))
     assert "non-finite" in error
 
 
@@ -70,9 +121,7 @@ def test_rejects_position_outside_urdf_limit():
     validator = CommandValidator()
     positions = list(READY_POSE)
     positions[3] = -0.1
-    error = validator.validate_shape_and_values(
-        make_command(positions=positions)
-    )
+    error = validator.validate_shape_and_values(make_command(positions=positions))
     assert "left_knee_joint position" in error
 
 
@@ -116,3 +165,20 @@ def test_safe_damping_holds_measured_pose():
     assert command.feedforward == (0.0,) * 23
     assert command.kp == (0.0,) * 23
     assert command.kd == K1_SAFE_DAMPING
+
+
+def test_collects_all_arming_failures_in_joint_order():
+    validator = CommandValidator(max_arm_position_error=0.35)
+    measured = list(READY_POSE)
+    measured[0] += 0.4
+    measured[13] -= 0.4
+    errors = validator.validate_against_state_all(
+        make_command(),
+        measured,
+        (0.0,) * 23,
+        arming=True,
+    )
+    position_errors = [error for error in errors if "arming position error" in error]
+    assert len(position_errors) == 2
+    assert position_errors[0].startswith("left_hip_pitch_joint")
+    assert position_errors[1].startswith("left_shoulder_pitch_joint")

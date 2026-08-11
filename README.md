@@ -88,6 +88,24 @@ starts. The server never chooses whichever topic happened to arrive last.
 | `/lerobot/k1/reset_fault` | `std_srvs/srv/Trigger` | Clear a latch without arming. |
 | `/lerobot/k1/applied_action` | `std_msgs/msg/Float32MultiArray[64]` | Token accepted while ACTIVE. |
 
+The final K1 command contract follows the sibling
+`ai_sapiens_public/ai_sapiens` source: the topic is
+`/joint_group_impedance_controller/commands` and the ROS type is
+`ai_sapiens_interfaces/msg/JointImpedanceCommand`.
+
+Hardware arming uses a generation/ACK handshake with the decoder. The ACK
+resets policy history and ramp state and captures a yaw-only PICO-to-robot IMU
+heading alignment before ACTIVE begins. The measured-pose transition is
+limited by the per-joint velocity values in the public K1 URDF. Since that URDF
+does not provide acceleration limits, the default per-joint acceleration bound
+is `velocity_limit / K1_WBC_TRANSITION_SECONDS`. The deployment knobs are
+`K1_WBC_VELOCITY_LIMIT_SCALE`, `K1_WBC_ACCELERATION_LIMIT_SCALE`, and
+`K1_WBC_ARMING_HANDSHAKE_TIMEOUT_S`; both limit scales must remain in `(0, 1]`.
+For MuJoCo-only diagnosis, `K1_WBC_LIMITS_LOG_ONLY=1` leaves position,
+feedforward/estimated-effort, velocity, and acceleration violations unenforced
+and emits throttled `[K1_WBC_LIMIT][MONITOR_ONLY]` warnings instead. This mode
+must remain disabled on physical hardware.
+
 The `ai_sapiens_k1_wbc` Robot type uses:
 
 - observation: 23 K1 joint positions followed by 23 joint velocities;
@@ -350,7 +368,7 @@ Before commanding hardware:
 ```bash
 ros2 topic echo /leader/k1_upper_body_action --once
 ros2 topic echo /joint_states --once
-ros2 topic info /joint_group_position_controller/commands -v
+ros2 topic info /joint_group_impedance_controller/commands -v
 ```
 
 Only one process should publish the K1 controller command topic.

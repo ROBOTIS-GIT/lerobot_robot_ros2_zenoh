@@ -1,8 +1,9 @@
-"""ROS interface definitions bundled for operation without a ROS install."""
+"""ROS interface definitions for the deployed K1 command controller."""
 
-JOINT_IMPEDANCE_COMMAND_TYPE = (
-    "ai_sapiens_interfaces/msg/JointImpedanceCommand"
-)
+# Contract source:
+# ai_sapiens_public/ai_sapiens/ai_sapiens_bringup/config/k1_rev1/
+# k1_rev1_controllers.yaml and the public impedance controller header.
+JOINT_IMPEDANCE_COMMAND_TYPE = "ai_sapiens_interfaces/msg/JointImpedanceCommand"
 JOINT_IMPEDANCE_COMMAND_DEFINITION = """\
 std_msgs/Header header
 

@@ -105,12 +105,12 @@ ENCODER_INPUT_DIM = 1591
 ENCODED_TOKEN_DIM = 64
 DECODER_INPUT_DIM = ENCODED_TOKEN_DIM + PROPRIOCEPTION_DIM
 POLICY_OUTPUT_DIM = 23
+ENCODER_SELECTOR_DIM = 3
 
 G1_LEFT_WRIST_ROLL_INDEX = 23
 G1_RIGHT_WRIST_ROLL_INDEX = 24
 SMPL_LEFT_WRIST_INDEX = 20
 SMPL_RIGHT_WRIST_INDEX = 21
-SMPL_ENCODER_INDEX = 2
 SMPL_REFERENCE_PROTOCOL_VERSION = 1
 
 SMPL_REFERENCE_ACTION_NAMES = (
@@ -141,7 +141,7 @@ SMPL_REFERENCE_ACTION_NAMES = (
 # Required encoder observations in the exact model export order. The SMPL
 # fields occupy the final 800 values.
 ENCODER_REQUIRED_DIMS = (
-    3,    # encoder_index one-hot observation
+    ENCODER_SELECTOR_DIM,  # encoder_index one-hot observation
     460,  # command_multi_future_nonflat
     6,    # motion_anchor_ori_b
     60,   # motion_anchor_ori_b_mf_nonflat

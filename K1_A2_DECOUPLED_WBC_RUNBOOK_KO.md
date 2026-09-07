@@ -1,13 +1,14 @@
 # K1 + A2 Decoupled WBC 로컬 실행 가이드
 
-이 문서는 이 저장소를 clone한 뒤 로컬 PC에서 실행하는 두 Python 프로세스만
-다룬다.
+이 문서는 A2 Leader ROS 2 실행과, 이 저장소를 clone한 뒤 로컬 PC에서
+실행하는 두 Python 프로세스를 다룬다.
 
-1. A2 raw joint를 K1 상체 target으로 바꾸는 LeRobot transport
-2. A2 상체 target과 하체 policy를 합치는 `k1-decoupled-wbc`
+1. AI Worker container에서 A2 Leader ROS 2 bringup 실행
+2. A2 raw joint를 K1 상체 target으로 바꾸는 LeRobot transport
+3. A2 상체 target과 하체 policy를 합치는 `k1-decoupled-wbc`
 
-A2/K1 ROS hardware stack과 Zenoh router를 시작하는 방법은 포함하지 않는다.
-외부 시스템이 아래 토픽 계약을 제공한다고 가정한다.
+K1 ROS hardware stack과 Zenoh router를 시작하는 방법은 포함하지 않는다.
+K1 쪽 외부 시스템이 아래 토픽 계약을 제공한다고 가정한다.
 
 ## 1. 인터페이스 구조
 
@@ -116,7 +117,36 @@ source .env
 set +a
 ```
 
-## 6. A2 상체 LeRobot transport
+## 6. A2 Leader 실행: AI Worker container
+
+A2 Leader ROS 2 bringup은 호스트나 WBC 환경이 아니라 **AI Worker
+container 내부**에서 실행한다. 먼저 호스트 터미널에서 AI Worker container를
+시작하고 진입한다. 이미 실행 중이면 `start`는 생략한다.
+
+```bash
+cd /absolute/path/to/ai_worker/docker
+./container.sh start
+./container.sh enter
+```
+
+이후 AI Worker container 내부에서 ROS 2 환경을 불러온다. `ROS_DOMAIN_ID`는
+이 문서의 `.env`에 설정한 값 및 Zenoh router가 사용하는 값과 같아야 한다.
+아래 예시는 domain `0`을 사용하는 경우다.
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source /root/ros2_ws/install/setup.bash
+export RMW_IMPLEMENTATION=rmw_zenoh_cpp
+export ROS_DOMAIN_ID=0
+
+ros2 launch ffw_bringup ffw_a2_leader_ai.launch.py
+```
+
+이 launch가 `/leader/joint_states`와
+`/leader/joystick_controller/sensorxel_joy_values`를 발행한다. launch 터미널은
+아래 LeRobot transport와 WBC를 실행하는 동안 계속 유지한다.
+
+## 7. A2 상체 LeRobot transport
 
 별도 터미널에서 실행한다. 카메라는 생성하지 않는다.
 
@@ -146,7 +176,7 @@ lerobot-teleoperate \
 `+90°` offset과 wrist-roll 부호 변환을 적용한다. gripper trigger와 별도
 slow-start는 없다.
 
-## 7. A2 joystick 속도 mapping
+## 8. A2 joystick 속도 mapping
 
 입력 배열 순서는 다음과 같다.
 
@@ -164,7 +194,7 @@ A2의 `ffw_joystick_controller`에 입력되기 전에 왼쪽 X/Y 축은 hardwar
 configuration에서 이미 한 번 반전된다. 위 변환은 그 upstream 반전을 고려해
 실제 조작 방향이 RadioMaster Pocket과 같아지도록 정의한 값이다.
 
-## 8. 로컬 GPU WBC dry-run
+## 9. 로컬 GPU WBC dry-run
 
 별도 터미널에서 실행한다. ROS setup은 source하지 않는다.
 `--publish-commands`가 없으므로 최종 impedance command는 발행하지 않고
@@ -197,7 +227,7 @@ WBC state: DRY_RUN_ACTIVE
 `waiting_for_joint_state`, `waiting_for_imu`, `waiting_for_upper_body`,
 `waiting_for_joystick`는 표시된 외부 입력이 아직 없거나 timeout됐다는 뜻이다.
 
-## 9. 최종 command 발행
+## 10. 최종 command 발행
 
 dry-run을 `Ctrl-C`로 종료한 뒤 최종 토픽 publisher가 없는지 확인한다. 이것은
 중복 actuator command를 막기 위한 필수 안전 확인이다.
@@ -233,7 +263,7 @@ k1-decoupled-wbc \
 정상 상태는 `WBC state: ACTIVE`다. 다른 command publisher, 입력 timeout,
 정책 오류가 감지되면 `DAMPING:<원인>`으로 전환한다.
 
-## 10. 최종 메시지 구성
+## 11. 최종 메시지 구성
 
 ```text
 positions[23]   = policy 하체 target[13] + A2 상체 target[10]
@@ -250,8 +280,9 @@ limit으로 clamp하고 학습 계약에 포함된 `1.5 rad/s` rate limit을 적
 입력 또는 정책 fault의 damping command는 현재 측정 position,
 `feedforward=0`, `kp=0`, `kd=3`이다.
 
-## 11. 종료 순서
+## 12. 종료 순서
 
 1. `k1-decoupled-wbc`를 `Ctrl-C`로 종료한다.
 2. A2 상체 LeRobot transport를 `Ctrl-C`로 종료한다.
-3. 그 다음 외부 ROS/controller 및 router는 해당 시스템의 절차로 종료한다.
+3. AI Worker container 안의 A2 Leader launch를 `Ctrl-C`로 종료한다.
+4. 그 다음 외부 K1 ROS/controller 및 router는 해당 시스템의 절차로 종료한다.

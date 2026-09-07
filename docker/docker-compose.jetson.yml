@@ -1,0 +1,43 @@
+name: k1_decoupled_wbc
+
+services:
+  k1_decoupled_wbc:
+    container_name: k1_decoupled_wbc
+    image: ${K1_WBC_IMAGE:-local/k1-decoupled-wbc:jetson}
+    platform: linux/arm64
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.jetson
+      args:
+        JETPACK_IMAGE: ${JETPACK_IMAGE:-nvcr.io/nvidia/l4t-jetpack:r36.3.0}
+        PYTORCH_IMAGE: ${PYTORCH_IMAGE:-dustynv/l4t-pytorch:r36.3.0-cu124}
+    runtime: nvidia
+    network_mode: host
+    ipc: host
+    restart: "no"
+    stop_grace_period: 5s
+    cap_add:
+      - SYS_NICE
+    ulimits:
+      rtprio: 90
+      rttime: -1
+      memlock: -1
+    environment:
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-30}
+      K1_WBC_CONFIG: /opt/k1-decoupled-wbc/lerobot_robot_ros2_zenoh/config/k1_decoupled_wbc.yaml
+      K1_WBC_MODEL: /models/policy.pt
+      K1_WBC_DEVICE: ${K1_WBC_DEVICE:-cuda}
+      K1_WBC_ROUTER_IP: ${K1_WBC_ROUTER_IP:-127.0.0.1}
+      K1_WBC_ROUTER_PORT: ${K1_WBC_ROUTER_PORT:-7447}
+      K1_WBC_PUBLISH_COMMANDS: ${K1_WBC_PUBLISH_COMMANDS:-0}
+    volumes:
+      - ${K1_WBC_MODEL_HOST_PATH:-../../decoupled_wbc_policy/exported/policy.pt}:/models/policy.pt:ro
+      - /etc/nv_tegra_release:/etc/nv_tegra_release:ro
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/k1-wbc-healthcheck"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 20s

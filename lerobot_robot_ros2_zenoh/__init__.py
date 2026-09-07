@@ -6,6 +6,15 @@ A LeRobot-compatible robot interface that communicates via ROS2 topics using Zen
 
 from importlib import import_module
 
+# LeRobot plugin discovery otherwise imports every module in this package,
+# including optional camera and keyboard adapters. Only these modules are
+# required to register the camera-free A2 -> K1 teleoperation configuration.
+__lerobot_plugin_modules__ = (
+    "ai_sapiens_k1",
+    "a2_joint_states_teleop",
+    "ffw_bg2",
+)
+
 
 _LAZY_EXPORTS = {
     "ROS2ZenohConfig": (".config_ros2_zenoh", "ROS2ZenohConfig"),
@@ -13,7 +22,9 @@ _LAZY_EXPORTS = {
     "ROS2CameraConfig": (".config_ros2_camera", "ROS2CameraConfig"),
     "ROS2Camera": (".camera_ros2", "ROS2Camera"),
     "FFWBG2FollowerAIConfig": (".config_ffw_bg2", "FFWBG2FollowerAIConfig"),
+    "FFWBG2FollowerAI": (".ffw_bg2", "FFWBG2FollowerAI"),
     "AISapiensK1Config": (".config_ai_sapiens_k1", "AISapiensK1Config"),
+    "AISapiensK1": (".ai_sapiens_k1", "AISapiensK1"),
     "A2JointStatesTeleopConfig": (
         ".a2_joint_states_teleop",
         "A2JointStatesTeleopConfig",

@@ -1,0 +1,15 @@
+name: k1-decoupled-wbc
+channels:
+  - conda-forge
+dependencies:
+  # The runtime is ROS-free; Python 3.10 is used for broad PyTorch compatibility.
+  - python=3.10
+  - numpy>=1.24,<3
+  - pyyaml>=6
+  - pip
+  - pip:
+      # CUDA 13.0 supports the RTX 5070/Blackwell GPU and is compatible with
+      # the installed NVIDIA driver (CUDA 13.2 capability).
+      - --extra-index-url https://download.pytorch.org/whl/cu130
+      - torch==2.13.0+cu130
+      - zenoh-ros2-sdk==0.1.8

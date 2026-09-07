@@ -1,0 +1,62 @@
+ARG JETPACK_IMAGE=nvcr.io/nvidia/l4t-jetpack:r36.3.0
+ARG PYTORCH_IMAGE=dustynv/l4t-pytorch:r36.3.0-cu124
+
+FROM ${JETPACK_IMAGE} AS jetpack
+FROM ${PYTORCH_IMAGE}
+
+# The dustynv R36.3 image contains a zero-byte placeholder for this driver
+# library on some Jetson installations. Restore the matching JetPack copy.
+COPY --from=jetpack \
+    /usr/lib/aarch64-linux-gnu/nvidia/libnvdla_compiler.so \
+    /usr/lib/aarch64-linux-gnu/nvidia/libnvdla_compiler.so
+
+ARG DEBIAN_FRONTEND=noninteractive
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+USER root
+
+ENV LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_INDEX_URL=https://pypi.jetson-ai-lab.io/jp6/cu124/+simple \
+    PIP_EXTRA_INDEX_URL=https://pypi.org/simple
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    git \
+    procps \
+    python-is-python3 \
+    python3-pip \
+    tini \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python3 -m pip config --global set global.break-system-packages true && \
+    python3 -m pip install --no-cache-dir \
+      "numpy>=1.24,<2" \
+      "PyYAML>=6.0" \
+      "zenoh-ros2-sdk==0.1.8"
+
+WORKDIR /opt/k1-decoupled-wbc
+
+COPY pyproject.toml setup.py README.md ./
+COPY lerobot_robot_ros2_zenoh/ ./lerobot_robot_ros2_zenoh/
+
+# The WBC path does not import LeRobot. Install this package without its
+# teleoperation dependency so the image remains a small ROS-free runtime.
+RUN python3 -m pip install --no-cache-dir --no-deps /opt/k1-decoupled-wbc && \
+    python3 -c 'from zenoh_ros2_sdk._cache import clone_to_cache; [clone_to_cache(repo) for repo in ("rcl_interfaces", "common_interfaces")]'
+
+COPY docker/k1-wbc-entrypoint.sh /usr/local/bin/k1-wbc-entrypoint
+COPY docker/k1-wbc-healthcheck.sh /usr/local/bin/k1-wbc-healthcheck
+RUN chmod 0755 /usr/local/bin/k1-wbc-entrypoint /usr/local/bin/k1-wbc-healthcheck
+
+ENV ROS_DOMAIN_ID=30 \
+    K1_WBC_CONFIG=/opt/k1-decoupled-wbc/lerobot_robot_ros2_zenoh/config/k1_decoupled_wbc.yaml \
+    K1_WBC_MODEL=/models/policy.pt \
+    K1_WBC_DEVICE=cuda \
+    K1_WBC_ROUTER_IP=127.0.0.1 \
+    K1_WBC_ROUTER_PORT=7447 \
+    K1_WBC_PUBLISH_COMMANDS=0
+
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/k1-wbc-entrypoint"]

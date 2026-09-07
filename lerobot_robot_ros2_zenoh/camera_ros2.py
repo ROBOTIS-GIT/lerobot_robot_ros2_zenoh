@@ -15,9 +15,9 @@ from zenoh_ros2_sdk import ROS2Subscriber, load_message_type
 
 from lerobot.cameras.camera import Camera
 from lerobot.cameras.configs import ColorMode
-from lerobot.errors import DeviceAlreadyConnectedError, DeviceNotConnectedError
 from lerobot.cameras.utils import get_cv2_rotation
 
+from ._lerobot_compat import DeviceAlreadyConnectedError, DeviceNotConnectedError
 from .config_ros2_camera import ROS2CameraConfig
 
 logger = logging.getLogger(__name__)

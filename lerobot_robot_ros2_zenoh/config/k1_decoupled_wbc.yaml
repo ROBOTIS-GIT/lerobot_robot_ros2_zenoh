@@ -1,0 +1,122 @@
+# K1 decoupled locomotion deployment contract.
+# Source: decoupled_wbc_policy/params/env.yaml and AI Sapiens k1_rev1.
+policy:
+  # The policy is an external artifact. Pass --model or set K1_WBC_MODEL.
+  model_path: null
+  model_sha256: c67711ecaa700ee6573221531318eeca1f5bad9e873014e414c26b486f70cea4
+  rate_hz: 50.0
+  history_length: 5
+  observation_dim: 390
+  action_dim: 13
+  action_scale: 0.25
+
+# The runtime is a pure Python Zenoh client. It does not import rclpy or require
+# a sourced ROS installation. domain_id: null means use ROS_DOMAIN_ID (or 0).
+zenoh:
+  router_ip: 127.0.0.1
+  router_port: 7447
+  domain_id: null
+  joint_impedance_type_hash: RIHS01_edf990e14e4e0f41ad9b11df2a65a7983f326e7198e312f069c23fc342ff4139
+
+topics:
+  joint_states: /joint_states
+  imu: /imu_sensor_broadcaster/imu
+  upper_body_command: /lerobot/k1/upper_body_command
+  a2_joystick: /leader/joystick_controller/sensorxel_joy_values
+  joint_command: /joint_group_impedance_controller/commands
+  velocity_diagnostics: /k1_decoupled_wbc/velocity_command
+  state_diagnostics: /k1_decoupled_wbc/state
+
+timeouts:
+  joint_state_s: 0.1
+  imu_s: 0.1
+  upper_body_s: 0.2
+  joystick_s: 0.2
+
+# A2 Float64MultiArray layout is [left_x, left_y, left_tact,
+# right_x, right_y, right_tact]. Map the physical gimbals like the RadioMaster
+# Pocket: CH3=left vertical, CH4=left horizontal, CH1=right horizontal.
+# Inputs are normalized [-1, 1] by ffw_joystick_controller. The A2 hardware
+# configuration already reverses both left axes, so the WBC invert flags below
+# compensate for that upstream reversal to preserve RadioMaster-like directions.
+joystick:
+  axis_deadzone: 0.0
+  layout:
+    left_x: 0
+    left_y: 1
+    left_tact: 2
+    right_x: 3
+    right_y: 4
+    right_tact: 5
+  velocity_command:
+    channels:
+      linear_x: {axis: left_y, invert: true}
+      linear_y: {axis: left_x, invert: false}
+      angular_z: {axis: right_x, invert: true}
+    ranges:
+      linear_x: [-0.5, 1.0]
+      linear_y: [-0.3, 0.3]
+      angular_z: [-1.0, 1.0]
+
+joints:
+  lower:
+    - left_hip_pitch_joint
+    - left_hip_roll_joint
+    - left_hip_yaw_joint
+    - left_knee_joint
+    - left_ankle_pitch_joint
+    - left_ankle_roll_joint
+    - right_hip_pitch_joint
+    - right_hip_roll_joint
+    - right_hip_yaw_joint
+    - right_knee_joint
+    - right_ankle_pitch_joint
+    - right_ankle_roll_joint
+    - waist_yaw_joint
+  upper:
+    - left_shoulder_pitch_joint
+    - left_shoulder_roll_joint
+    - left_shoulder_yaw_joint
+    - left_elbow_joint
+    - left_wrist_roll_joint
+    - right_shoulder_pitch_joint
+    - right_shoulder_roll_joint
+    - right_shoulder_yaw_joint
+    - right_elbow_joint
+    - right_wrist_roll_joint
+  default_positions:
+    [-0.18, 0.0, 0.0, 0.36, -0.18, 0.0,
+     -0.18, 0.0, 0.0, 0.36, -0.18, 0.0, 0.0,
+     0.20, 0.25, 0.0, 0.95, 0.15,
+     0.20, -0.25, 0.0, 0.95, -0.15]
+  kp:
+    [120.0, 120.0, 120.0, 200.0, 20.0, 20.0,
+     120.0, 120.0, 120.0, 200.0, 20.0, 20.0, 120.0,
+     40.0, 40.0, 40.0, 40.0, 40.0,
+     40.0, 40.0, 40.0, 40.0, 40.0]
+  kd:
+    [3.0, 3.0, 3.0, 5.0, 2.0, 2.0,
+     3.0, 3.0, 3.0, 5.0, 2.0, 2.0, 3.0,
+     2.0, 2.0, 2.0, 2.0, 2.0,
+     2.0, 2.0, 2.0, 2.0, 2.0]
+  damping_kd: 3.0
+  # Clamp lower-body policy targets to the same 90% soft joint range used
+  # during training. Physical hard-limit validation remains enabled.
+  soft_position_limit_factor: 0.9
+  position_lower:
+    [-2.4435, -0.6109, -3.1416, 0.0, -0.7854, -0.5236,
+     -2.4435, -2.5307, -3.1416, 0.0, -0.7854, -0.5236, -6.2832,
+     -3.1416, 0.0, -3.1416, -0.7854, -3.1416,
+     -3.1416, -3.1416, -3.1416, -0.7854, -3.1416]
+  position_upper:
+    [2.4435, 2.5307, 3.1416, 2.3562, 0.7854, 0.5236,
+     2.4435, 0.6109, 3.1416, 2.3562, 0.7854, 0.5236, 6.2832,
+     3.1416, 3.1416, 3.1416, 2.1817, 3.1416,
+     3.1416, 0.0, 3.1416, 2.1817, 3.1416]
+  upper_command_lower:
+    [-1.2, 0.05, -1.2, -0.4, -1.5,
+     -1.2, -1.4, -1.2, -0.4, -1.5]
+  upper_command_upper:
+    [1.5, 1.4, 1.2, 2.0, 1.5,
+     1.5, -0.05, 1.2, 2.0, 1.5]
+  upper_rate_limit_rad_s: 1.5

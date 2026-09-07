@@ -1,6 +1,6 @@
-"""Preflight checks for the final K1 action and ACT recording inputs.
+"""Preflight checks for the raw A2 mapping and ACT recording inputs.
 
-The optional hardware check subscribes to K1, A2-produced action, and camera
+The optional hardware check subscribes to K1, raw A2 joints, and camera
 topics but never calls ``send_action`` and therefore publishes no command.
 """
 
@@ -8,7 +8,7 @@ import argparse
 import math
 
 import numpy as np
-from lerobot.datasets.utils import build_dataset_frame, hw_to_dataset_features
+from lerobot.utils.feature_utils import build_dataset_frame, hw_to_dataset_features
 
 from .a2_joint_states_teleop import (
     A2JointStatesTeleop,
@@ -29,12 +29,8 @@ def parse_args() -> argparse.Namespace:
         help="Subscribe to live topics without publishing a K1 command",
     )
     parser.add_argument("--joint-states-topic", default="/joint_states")
-    parser.add_argument(
-        "--action-topic", default="/leader/k1_upper_body_action"
-    )
-    parser.add_argument(
-        "--camera-topic", default="/camera/camera/color/image_raw"
-    )
+    parser.add_argument("--action-topic", default="/leader/joint_states")
+    parser.add_argument("--camera-topic", default="/camera/camera/color/image_raw")
     parser.add_argument("--camera-fps", type=int, default=30)
     parser.add_argument("--camera-width", type=int, default=640)
     parser.add_argument("--camera-height", type=int, default=480)
@@ -69,9 +65,7 @@ def make_devices(
 
 def dataset_features(robot: ROS2Zenoh) -> dict[str, dict]:
     return {
-        **hw_to_dataset_features(
-            robot.action_features, "action", use_video=True
-        ),
+        **hw_to_dataset_features(robot.action_features, "action", use_video=True),
         **hw_to_dataset_features(
             robot.observation_features, "observation", use_video=True
         ),
@@ -105,8 +99,7 @@ def validate_offline_schema(
         )
     if image["shape"] != expected_image_shape:
         raise RuntimeError(
-            f"Expected k1_camera shape {expected_image_shape}, "
-            f"got {image['shape']}"
+            f"Expected k1_camera shape {expected_image_shape}, " f"got {image['shape']}"
         )
     if list(teleop.action_features) != list(action["names"]):
         raise RuntimeError("ROS action topic features do not match K1 features")
@@ -120,35 +113,22 @@ def validate_live_sample(
     observation = robot.get_observation()
     teleop_action = teleop.get_action()
 
-    observation_frame = build_dataset_frame(
-        features, observation, prefix="observation"
-    )
-    action_frame = build_dataset_frame(
-        features, teleop_action, prefix="action"
-    )
+    observation_frame = build_dataset_frame(features, observation, prefix="observation")
+    action_frame = build_dataset_frame(features, teleop_action, prefix="action")
     expected_state_shape = features["observation.state"]["shape"]
     if observation_frame["observation.state"].shape != expected_state_shape:
-        raise RuntimeError(
-            f"Live K1 observation does not match {expected_state_shape}"
-        )
+        raise RuntimeError(f"Live K1 observation does not match {expected_state_shape}")
     camera_config = robot.config.cameras["k1_camera"]
     expected_image_shape = (
         camera_config.height,
         camera_config.width,
         3,
     )
-    if (
-        observation_frame["observation.images.k1_camera"].shape
-        != expected_image_shape
-    ):
-        raise RuntimeError(
-            f"Live camera frame does not match {expected_image_shape}"
-        )
+    if observation_frame["observation.images.k1_camera"].shape != expected_image_shape:
+        raise RuntimeError(f"Live camera frame does not match {expected_image_shape}")
     expected_action_shape = features["action"]["shape"]
     if action_frame["action"].shape != expected_action_shape:
-        raise RuntimeError(
-            f"Live action does not match {expected_action_shape}"
-        )
+        raise RuntimeError(f"Live action does not match {expected_action_shape}")
     if not np.all(np.isfinite(observation_frame["observation.state"])):
         raise RuntimeError("Live K1 observation contains a non-finite value")
     if not np.all(np.isfinite(action_frame["action"])):
@@ -177,8 +157,8 @@ def main() -> None:
     )
     print(f"  action: float32[{action_shape}]")
     print("  LeRobot command: JointTrajectory float64[10]")
-    print(f"  final ROS action topic: {args.action_topic}")
-    print("  mapping, trigger, and adaptive start are owned by A2 operator")
+    print(f"  raw A2 JointState topic: {args.action_topic}")
+    print("  A2-to-K1 mapping is immediate; no trigger or adaptive start is used")
 
     if not args.hardware:
         print("Offline check complete. Use --hardware after all devices are ready.")
@@ -189,7 +169,7 @@ def main() -> None:
         teleop.connect()
         sample_age = validate_live_sample(robot, teleop, features)
         print("Live K1 joint state: OK")
-        print("Live final K1 action topic: OK")
+        print("Live raw A2 mapping: OK")
         print("Live K1 camera frame: OK")
         print(f"JointState action sample age: {sample_age:.3f}s")
         print("No K1 command was published.")
